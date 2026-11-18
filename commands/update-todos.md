@@ -92,14 +92,14 @@ For each package, generate a unique 2-3 letter code:
 
 ### Step 1.2: TaskID Generation System
 
-#### 🔴 CRITICAL: TaskID Uniqueness Requirement
+#### TaskID Uniqueness Requirement
 
-**EVERY TaskID in the todos.md file MUST BE UNIQUE.**
+**Every TaskID in the todos.md file must be unique.**
 
-1. **Before generating ANY new TaskID**: You MUST scan the ENTIRE todos.md file and collect ALL existing TaskIDs
-2. **Verify uniqueness**: The new TaskID you generate MUST NOT exist anywhere in the file
-3. **If duplicate found**: You MUST rename ALL duplicate TaskIDs to new, unique values
-4. **If task has no TaskID**: You MUST generate a new, unique TaskID for that task
+1. **Before generating any new TaskID**: You must scan the entire todos.md file and collect all existing TaskIDs
+2. **Verify uniqueness**: The new TaskID you generate must not exist anywhere in the file
+3. **If duplicate found**: You must rename all duplicate TaskIDs to new, unique values
+4. **If task has no TaskID**: You must generate a new, unique TaskID for that task
 
 **Failure to ensure TaskID uniqueness is a critical error.**
 
@@ -113,7 +113,7 @@ Format: `Priority-PackageCode-4CharID`
    - Start with `A000`, `A001`, ..., `A999`
    - Then `B000`, `B001`, ..., `B999`
    - Continue through `Z999`
-4. **CRITICAL**: Verify the generated TaskID does NOT exist in the collected TaskIDs
+4. Verify the generated TaskID does not exist in the collected TaskIDs
 5. If it exists, increment to the next available ID until you find a unique one
 6. Combine: `[Priority]-[PackageCode]-[4CharID]`
 
@@ -167,7 +167,7 @@ Read in order:
 
 ### Step 4: Critical Pre-processing - Ensure Complete TaskID Coverage and Organization
 
-#### ⚠️ CRITICAL: Scan EVERY Task in todos.md for TaskIDs and Uniqueness
+#### Scan every Task in todos.md for TaskIDs and Uniqueness
 
 **BEFORE processing ANY changes, perform comprehensive scan of the ENTIRE todos.md file:**
 
@@ -178,21 +178,21 @@ Read in order:
    - Completed tasks: `- [x] {description}` (missing **{TaskID}**)
    - Plain text descriptions without TaskID prefixes
 4. **Assign TaskIDs to ALL missing tasks** using the TaskID generation system in Step 1.2
-5. **NEVER skip this step** - even if todos.md looks complete, scan it thoroughly
+5. **Never skip this step** - even if todos.md looks complete, scan it thoroughly
 6. **Priority-based TaskID assignment**:
    - Analyze task content to determine appropriate priority (P0-P4)
    - Generate TaskID: `{Priority}-{PackageCode}-{4CharID}`
-   - **CRITICAL**: Verify generated TaskID is unique against collected TaskIDs
+   - Verify generated TaskID is unique against collected TaskIDs
    - **If duplicate found**: Generate a new, unique TaskID
    - Update ALL occurrences of the task description with the new TaskID
 
 7. **Detect and Fix Duplicate TaskIDs**:
    - After collecting all TaskIDs, check for duplicates
-   - If ANY TaskID appears more than once, you MUST rename each duplicate
+   - If any TaskID appears more than once, you must rename each duplicate
    - Generate new unique TaskIDs for all duplicates using next available sequence
    - Update all references to use the new TaskIDs
 
-#### ⚠️ CRITICAL: Handle Completed Tasks Organization
+#### Handle Completed Tasks Organization
 
 After TaskID assignment and duplicate detection, check for completed tasks organization:
 
@@ -230,20 +230,20 @@ After TaskID assignment and duplicate detection, check for completed tasks organ
      - P1-CB-A112: Old task from last month
      - P1-CB-A113: Task from 4 weeks ago
      ```
-   - **NEVER convert Archive items back to full format with checkboxes**
+   - **Never convert Archive items back to full format with checkboxes**
    - Archive is read-only - items stay compressed
 
 4. **Update Quick Stats**:
    - Count active vs completed tasks
    - Update all statistics to reflect new organization
 
-#### ⚠️ CRITICAL: Difficulty Field Assignment and Validation
+#### Difficulty Field Assignment and Validation
 After TaskID assignment and completed tasks organization:
 
 1. **Analyze ALL Tasks for Difficulty Assignment**:
    - **Scan EVERY section**: Active Tasks, Completed Tasks, Recent Activity, Archive, Blocked
    - **Look for ANY tasks without Difficulty field** - missing `- **Difficulty**: {EASY|NORMAL|HARD}`
-   - **NEVER skip this step** - even if tasks look complete, verify Difficulty exists
+   - **Never skip this step** - even if tasks look complete, verify Difficulty exists
 
 2. **Assign Difficulty Based on Assessment Criteria**:
    - **EASY**: Simple, isolated changes with minimal impact and low error risk
@@ -366,7 +366,7 @@ After TaskID assignment and completed tasks organization:
 
 ### Step 6: Difficulty Assessment and Priority Assignment
 
-#### Difficulty Assessment (MANDATORY)
+#### Difficulty Assessment
 
 **ALL tasks must have a Difficulty field assigned**. Analyze each task and assign one of three difficulty levels:
 
@@ -500,16 +500,16 @@ Assign priority tags:
 
 ### Step 7: Generate/Update todos.md
 
-#### 🔴 CRITICAL: todos.md File Structure - Exactly 4 Sections
+#### todos.md File Structure - Exactly 4 Sections
 
-**The todos.md file MUST contain exactly these 4 sections:**
+**The todos.md file must contain exactly these 4 sections:**
 
 1. **Header with Quick Stats** (metadata and statistics)
 2. **Active Tasks** (with P0-P4 subsections)
 3. **Completed Tasks** (simple list)
 4. **Archive** (single-line compressed format)
 
-**IF the file contains ANY other sections (e.g., "Recent Activity", "Notes", etc.), you MUST DELETE those sections entirely.**
+**If the file contains any other sections (e.g., "Recent Activity", "Notes", etc.), you must delete those sections entirely.**
 
 #### Format Structure:
 
@@ -604,27 +604,27 @@ Assign priority tags:
 
 ### Step 8: Task Deduplication and TaskID Management
 
-#### 🔴 CRITICAL: TaskID Uniqueness and Duplication Handling
+#### TaskID Uniqueness and Duplication Handling
 
-**Before adding ANY new tasks, you MUST perform these checks:**
+**Before adding any new tasks, you must perform these checks:**
 
-1. **MANDATORY: Collect ALL Existing TaskIDs**:
+1. **Collect all Existing TaskIDs**:
    - Scan EVERY section: Active Tasks, Completed Tasks, Archive
    - Build a complete set of all TaskIDs currently in the file
-   - **This is NOT optional - ALWAYS perform this check**
+   - **This is not optional - always perform this check**
 
-2. **MANDATORY: Check for Duplicate TaskIDs**:
+2. **Check for Duplicate TaskIDs**:
    - After collecting all TaskIDs, check if ANY TaskID appears more than once
-   - **If duplicates found**: You MUST rename EACH duplicate to a new, unique TaskID
+   - **If duplicates found**: You must rename each duplicate to a new, unique TaskID
    - Generate new unique TaskIDs using next available sequence
    - Update ALL references to use the new TaskIDs
    - **Do NOT proceed until all TaskIDs are unique**
 
-3. **MANDATORY: Check for Tasks Without TaskIDs**:
+3. **Check for Tasks Without TaskIDs**:
    - Scan EVERY section for tasks missing TaskID prefixes
    - Look for patterns: `- [ ] {description}` or `- [x] {description}`
    - Assign TaskIDs to ALL missing tasks
-   - **CRITICAL**: Verify each new TaskID is unique against the collected set
+   - Verify each new TaskID is unique against the collected set
    - If a generated TaskID already exists, generate a new one
 
 4. **Check for Completed Tasks Organization**:
@@ -640,7 +640,7 @@ Assign priority tags:
 
 #### TaskID Assignment Rules:
 1. **Existing tasks without TaskIDs**: Assign TaskIDs using current package code and appropriate priority based on content
-2. **New tasks**: ALWAYS verify the generated TaskID does NOT exist in the file
+2. **New tasks**: always verify the generated TaskID does not exist in the file
 3. **Duplicate TaskIDs**: Rename ALL duplicates to new, unique TaskIDs
 4. **Priority changes**: Keep same TaskID, update priority prefix
 5. **Merged tasks**: Keep TaskID of higher priority task
@@ -651,7 +651,7 @@ Assign priority tags:
 - When searching for tasks: search by TaskID first, then by description
 - When referencing tasks in other commands: always use TaskID format
 - Ensure complete TaskID coverage across all task sections
-- **NEVER allow duplicate TaskIDs to exist in the file**
+- **Never allow duplicate TaskIDs to exist in the file**
 
 ### Step 9: Task Completion and Archive Management
 
@@ -753,32 +753,32 @@ If unittest_guide.md exists but shows low coverage:
 
 Before saving todos.md:
 
-### ⚠️ CRITICAL VALIDATION CHECKS
+### Validation checks
 
-1. **TaskID Uniqueness Verification (MANDATORY)**:
+1. **TaskID Uniqueness Verification**:
    - **Scan ENTIRE file** and collect ALL TaskIDs
    - **Verify NO duplicate TaskIDs exist** - every TaskID must be unique
    - If duplicates found, STOP and rename all duplicates to unique TaskIDs
    - **Do NOT proceed until ALL TaskIDs are unique**
 
-2. **TaskID Coverage Verification (MANDATORY)**:
+2. **TaskID Coverage Verification**:
    - **Scan EVERY section**: Active Tasks, Completed Tasks, Archive
    - **Verify NO task exists without TaskID** - look for patterns like `- [ ] {text}` or `- [x] {text}`
    - **ALL tasks must have format**: `- [ ] **{TaskID}** {description}` or `- [x] **{TaskID}** {description}`
    - If any task lacks TaskID, STOP and assign TaskIDs before proceeding
 
-3. **File Structure Verification (MANDATORY)**:
+3. **File Structure Verification**:
    - **Verify EXACTLY 4 sections exist**: Header+Quick Stats, Active Tasks, Completed Tasks, Archive
    - **If any other sections exist** (e.g., "Recent Activity", "Notes"), DELETE them entirely
    - The file must contain ONLY the 4 required sections
 
-4. **Difficulty Field Coverage Verification (MANDATORY)**:
+4. **Difficulty Field Coverage Verification**:
    - **Scan EVERY section**: Active Tasks, Completed Tasks, Archive, Blocked
    - **Verify NO task exists without Difficulty field** - look for tasks missing `- **Difficulty**: {EASY|NORMAL|HARD}`
    - **ALL tasks must have a valid Difficulty value**: EASY, NORMAL, or HARD
    - If any task lacks Difficulty field or has invalid value, STOP and assign proper Difficulty
 
-5. **Completed Tasks Organization Verification (MANDATORY)**:
+5. **Completed Tasks Organization Verification**:
    - **ZERO completed tasks in Active Tasks section**
    - **ALL `- [x]` tasks must be in Completed Tasks section**
    - Verify Completed Tasks section exists with proper structure (simple list)
@@ -806,7 +806,7 @@ Before saving todos.md:
    - Difficulty assignment aligns with task complexity and impact assessment
    - HARD tasks have sufficient context explaining why they are hard
 
-### ⚠️ VALIDATION ERRORS TO FIX IMMEDIATELY
+### Validation errors to fix
 
 - If ANY duplicate TaskIDs found: **STOP** and rename all duplicates to unique TaskIDs
 - If ANY task lacks TaskID: **STOP** and assign TaskIDs
@@ -879,26 +879,26 @@ Before saving todos.md:
 - Add tasks for every minor code style issue
 - Create tasks that are too vague ("improve performance", "refactor code")
 - Add tasks without context (always explain WHY it matters)
-- **⚠️ EVER skip TaskID assignment for existing tasks**
-- **⚠️ Leave completed tasks in Active Tasks section**
-- **⚠️ Mix completed and active tasks in the same section**
-- **⚠️ Assume existing tasks already have TaskIDs - ALWAYS verify**
-- **⚠️ Create Completed Tasks section only when needed - ALWAYS verify it exists**
-- **⚠️ Expand Archive items back to full format with checkboxes - Archive is read-only**
-- **⚠️ Add time-based subsections to Completed Tasks (Recently, This Week, This Month)**
+- **Ever skip TaskID assignment for existing tasks**
+- **Leave completed tasks in Active Tasks section**
+- **Mix completed and active tasks in the same section**
+- **Assume existing tasks already have TaskIDs - always verify**
+- **Create Completed Tasks section only when needed - always verify it exists**
+- **Expand Archive items back to full format with checkboxes - Archive is read-only**
+- **Add time-based subsections to Completed Tasks (Recently, This Week, This Month)**
 - Add tasks that should be in other packages' todos
 - Speculate about bugs without evidence from code or reports
 
-## ⚠️ MANDATORY REQUIREMENTS - NEVER SKIP
+## Requirements recap
 
-1. **ALWAYS verify ALL TaskIDs are unique** - scan entire file and check for duplicates
-2. **ALWAYS scan entire todos.md for missing TaskIDs** - even if it looks complete
-3. **ALWAYS scan entire todos.md for missing Difficulty fields** - even if it looks complete
-4. **ALWAYS move completed tasks to Completed Tasks section** - no exceptions
-5. **ALWAYS create Completed Tasks section if it doesn't exist** (simple list, no time divisions)
-6. **ALWAYS verify ZERO completed tasks remain in Active Tasks section**
-7. **ALWAYS ensure file has exactly 4 sections** - delete any other sections found
-8. **ALWAYS respect Archive section format** - single-line compressed, never expand
-9. **NEVER add time-based subsections to Completed Tasks** (Recently, This Week, This Month)
-10. **NEVER proceed to processing changes until ALL tasks have unique TaskIDs**
-11. **NEVER proceed to processing changes until ALL tasks have valid Difficulty fields**
+1. **Always verify all TaskIDs are unique** - scan entire file and check for duplicates
+2. **Always scan entire todos.md for missing TaskIDs** - even if it looks complete
+3. **Always scan entire todos.md for missing Difficulty fields** - even if it looks complete
+4. **Always move completed tasks to Completed Tasks section** - no exceptions
+5. **Always create Completed Tasks section if it doesn't exist** (simple list, no time divisions)
+6. **Always verify zero completed tasks remain in Active Tasks section**
+7. **Always ensure file has exactly 4 sections** - delete any other sections found
+8. **Always respect Archive section format** - single-line compressed, never expand
+9. **Never add time-based subsections to Completed Tasks** (Recently, This Week, This Month)
+10. **Never proceed to processing changes until all tasks have unique TaskIDs**
+11. **Never proceed to processing changes until all tasks have valid Difficulty fields**

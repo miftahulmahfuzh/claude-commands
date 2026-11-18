@@ -103,7 +103,7 @@ files, and twenty runs at the root bury the README under forty of them; the olde
 `docs/analyzer/` + `docs/plans/` rule only moved the pile into the project's own documentation,
 which it never asked for. `.workflows/` is this ecosystem's directory already — the phase plans,
 `todos.md` and the orchestration ledger live there — so the analysis and the index go with them.
-Sets planned before 2026-11-04 may still have an index at the root or under `docs/plans/`; the
+Older sets may still have an index at the root or under `docs/plans/`; the
 executors take whatever path they are handed, so those keep working.
 
 This changes where the files land, not how they are named or referenced. **Every path you print

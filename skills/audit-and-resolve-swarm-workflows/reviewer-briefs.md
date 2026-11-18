@@ -41,7 +41,7 @@ away: the symptom was observed.
 Only report what you verified by reading the actual lines. Every finding needs file:line and a
 short quote of each side. No style preferences, no "could be clearer". At most one line per
 finding on which copy should win and why. Rank: conflicts, drifted duplicates, stale, bloat. If a
-category is empty, say so — a short honest report beats a padded one. Under 1000 words.
+category is empty, say so — a short honest report beats a padded one.
 ```
 
 ## 1. Execution

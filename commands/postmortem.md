@@ -8,7 +8,7 @@ The `/postmortem` command creates **persistent documentation files** that captur
 
 ## Persistent File Output
 
-**Important**: The `/postmortem` command **MUST** create a physical markdown file in the appropriate `.workflows/postmortem/` directory. The command should NOT merely print analysis to the Claude Code session - it must generate persistent documentation.
+The `/postmortem` command must create a physical markdown file in the appropriate `.workflows/postmortem/` directory. The command should not merely print analysis to the Claude Code session - it must generate persistent documentation.
 
 **File Output Examples**:
 ```

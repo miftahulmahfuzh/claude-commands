@@ -12,7 +12,7 @@ A collection of **Claude Code slash commands** (`commands/*.md`), **subagents** 
 
 ## Deploying Changes
 
-- `./sync.sh` copies `commands/*`, `agents/*`, `skills/*` into `~/.claude/`. Run it after any change. No lint, no test runner, no CI. Smoke-test by invoking the command against a real `.workflows/` directory.
+- `./sync.sh` copies `commands/*`, `agents/*`, `skills/*` into `~/.claude/`. Run it after any change. No lint and no CI. The helper scripts have offline checks (their `selftest` subcommands and `skills/swarm/tests/`); a prompt file has none, so smoke-test it by invoking the command against a real `.workflows/` directory.
 - **Never edit anything under `~/.claude/` directly.** `sync.sh` is a one-way copy; a deployed-only fix is erased by the next unrelated deploy. A fix you have already had to re-apply once belongs in the repo now.
 - Drift check: `for d in skills agents commands; do diff -rq --exclude=__pycache__ --exclude='.*' "$d" ~/.claude/"$d"; done`
 - **Deploy targets must be real directories on the Linux filesystem, never symlinks** (a 9p/Windows-drive symlink makes commands silently vanish). Fix: `rm ~/.claude/commands && mkdir ~/.claude/commands && ./sync.sh`.
@@ -21,7 +21,7 @@ A collection of **Claude Code slash commands** (`commands/*.md`), **subagents** 
 
 ### Three artifact types
 - **`commands/<name>.md`** — user-invoked as `/<name>`; runs in main context.
-- **`agents/<name>.md`** — subagent; frontmatter `name`, `description`, `model`, `color`. `haiku` for routine work, `opus` for judgment.
+- **`agents/<name>.md`** — subagent; frontmatter `name`, `description`, `model`, `color`. `haiku` for routine work, `opus` for judgment, `sonnet` for the verifier. `tools` is optional (the integrator restricts its own).
 - **`skills/<name>/SKILL.md`** — auto-discovered from the frontmatter `description`; a directory so it can ship assets beside it.
 
 ### The `.workflows/` contract
@@ -37,7 +37,7 @@ A collection of **Claude Code slash commands** (`commands/*.md`), **subagents** 
 ├── package_readme.md        # created/updated by /update-readme
 └── postmortem/{TaskID}.md
 ```
-`/analyze` writes nothing at the repo root: the analyzer doc goes to `.workflows/analyze/<session-id>_code_analyzer.md`, the plan index to `.workflows/plan/<SLUG>_PLAN.md` (repo-root `.workflows/` only). Sets planned before 2026-11-04 may have theirs at the root or under `docs/plans/`, so executors take the path they are handed.
+`/analyze` writes nothing at the repo root: the analyzer doc goes to `.workflows/analyze/<session-id>_code_analyzer.md`, the plan index to `.workflows/plan/<SLUG>_PLAN.md` (repo-root `.workflows/` only). Older sets may have theirs at the root or under `docs/plans/`, so executors take the path they are handed.
 
 ### Who writes implementation plans — **only `/analyze`**
 - `/analyze` → investigation + a complete plan every run (analyzer doc, `<SLUG>_PLAN.md` index with a Requirements table `R1..Rn`, `phase-{N}.md` for N ∈ 1..20) in a worktree it cuts. N=1 launches `/implement -f <PLAN> --phase 1` directly; N>1 launches `/analyze-orchestrator`.
@@ -78,11 +78,8 @@ Owns all git side effects for command-driven work. A new file-mutating command e
 
 - **TaskID:** `P{0-4}-{SCOPE}-{ID}` (e.g. `P0-DB-A236`), unique across all `todos.md` in a repo. P0 highest.
 - **Difficulty:** EASY / NORMAL / HARD. HARD needs a plan file. A `**Difficulty**:` line mentioning HARD at all is HARD; `task-locator` returns it verbatim as `difficulty_line`.
-- **New command:** `commands/<name>.md`, first line `# <Name> Command`; end with `pusher` if it mutates files; follow the `.workflows/` schema; add to README "Available Commands"; `./sync.sh`.
+- **New command:** `commands/<name>.md`, first line `# <Name> Command`; end with `pusher` if it mutates files; follow the `.workflows/` schema; add to the README "Commands" section; `./sync.sh`.
 - **New agent:** `agents/<name>.md` with frontmatter (`name`, `description`, `model`, `color`).
-- **New skill:** `skills/<name>/SKILL.md`, frontmatter only `name` + `description` (third person, starts "Use when…", lists triggers — never summarizes the workflow); assets beside it; add to README "Available Skills" and the Project Structure tree; `./sync.sh`.
+- **New skill:** `skills/<name>/SKILL.md`, frontmatter `name` + `description` (third person, starts "Use when…", lists triggers — never summarizes the workflow), plus `disable-model-invocation: true` for a skill that only agents read or that runs only when typed; assets beside it; add to the README "Skills" section and the "Layout" tree; `./sync.sh`.
 - **Versioning:** let `/up-version` write `CHANGELOG.md`; don't hand-edit it.
-
-> [!IMPORTANT]
-
-> when user type in "p" : you must git add . commit push in a new subagent. USE haiku model for this task.
+- **`p`:** when the user types `p`, commit and push your work in a new haiku subagent.

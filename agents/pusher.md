@@ -1,6 +1,6 @@
 ---
 name: pusher
-description: specialized agent for git commit and push operations using the fast haiku model
+description: Commit and push one task's files. Takes a `paths` allowlist (and optional `shared_paths`, `decisions`, `drift_notes`, `branch`, commit trailer) and commits exactly those paths, never the whole tree, then pushes and reports the commit's file list and every dirty path it left out. Dispatched by /do, /implement, completion-handler and any command that changes files; it never merges, rebases or force-pushes.
 model: haiku
 color: green
 ---
@@ -133,6 +133,4 @@ Why these rules exist, measured:
 
 When a tool named `SubagentHandback` is available, your last action is a call to it carrying the
 whole report above. A report left as plain final text is dropped: the caller is told only that
-you ended without one, and has to re-derive the result from git or ask again (MEASURED
-2026-11-14, `sera-signal-panel`: seven of nine `pusher` and `verifier` runs lost their report this
-way). With no such tool, end with the report as your final message.
+you ended without one, and has to re-derive the result from git or ask again. With no such tool, end with the report as your final message.

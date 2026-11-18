@@ -39,14 +39,14 @@ fi
 
 ### Step 3: Scan ALL Tasks for Missing TaskIDs and Uniqueness
 
-#### 🔴 CRITICAL: TaskID Uniqueness Requirement
+#### TaskID Uniqueness Requirement
 
-**EVERY TaskID in the todos.md file MUST BE UNIQUE.**
+**Every TaskID in the todos.md file must be unique.**
 
-1. **Before generating ANY new TaskID**: You MUST scan the ENTIRE todos.md file and collect ALL existing TaskIDs
-2. **Verify uniqueness**: The new TaskID you generate MUST NOT exist anywhere in the file
-3. **If duplicate found**: You MUST rename ALL duplicate TaskIDs to new, unique values
-4. **If task has no TaskID**: You MUST generate a new, unique TaskID for that task
+1. **Before generating any new TaskID**: You must scan the entire todos.md file and collect all existing TaskIDs
+2. **Verify uniqueness**: The new TaskID you generate must not exist anywhere in the file
+3. **If duplicate found**: You must rename all duplicate TaskIDs to new, unique values
+4. **If task has no TaskID**: You must generate a new, unique TaskID for that task
 
 **Failure to ensure TaskID uniqueness is a critical error.**
 
@@ -74,7 +74,7 @@ For each task without TaskID:
    - Get existing TaskIDs: extract all current 4CharIDs
    - Find next in sequence: A000, A001, ..., A999, B000, etc.
 
-4. **CRITICAL: Verify TaskID uniqueness**:
+4. **Verify TaskID uniqueness**:
    - Check if generated TaskID already exists in collected TaskIDs
    - If it exists, generate next available ID until you find a unique one
    - **Do NOT use any TaskID that already exists in the file**
@@ -97,16 +97,16 @@ After collecting all TaskIDs:
 
 ### Step 4: Create/Verify Completed Tasks Section
 
-#### 🔴 CRITICAL: todos.md File Structure - Exactly 4 Sections
+#### todos.md File Structure - Exactly 4 Sections
 
-**The todos.md file MUST contain exactly these 4 sections:**
+**The todos.md file must contain exactly these 4 sections:**
 
 1. **Header with Quick Stats** (metadata and statistics)
 2. **Active Tasks** (with P0-P4 subsections)
 3. **Completed Tasks** (simple list)
 4. **Archive** (single-line compressed format)
 
-**IF the file contains ANY other sections (e.g., "Recent Activity", "Notes", "Recently Completed", "This Week", "This Month", etc.), you MUST DELETE those sections entirely.**
+**If the file contains any other sections (e.g., "Recent Activity", "Notes", "Recently Completed", "This Week", "This Month", etc.), you must delete those sections entirely.**
 
 #### 4.1 Check if Completed Tasks Section Exists
 Look for:
@@ -125,11 +125,11 @@ Look for:
   - **Impact**: {summary of impact}
 ```
 
-**IMPORTANT**: Completed Tasks is a SIMPLE LIST with NO time-based subsections (no "Recently Completed", "This Week", "This Month").
+Completed Tasks is a simple list with no time-based subsections (no "Recently Completed", "This Week", "This Month").
 
 #### 4.3 Move ALL Completed Tasks from Active Tasks Section
 1. **Find ALL completed tasks** (tasks with `- [x]`) **anywhere in the file**
-2. **CRITICAL: Scan the ENTIRE Active Tasks section** for ANY checkmarked tasks:
+2. **Scan the entire Active Tasks section** for any checkmarked tasks:
    - Search EVERY line in Active Tasks section for `- [x]` pattern
    - NO checkmarked task should remain in Active Tasks section
    - MOVE ALL checkmarked tasks without exception
@@ -215,7 +215,7 @@ Recalculate and update:
 
 ### Step 7: Validation
 
-#### 7.1 TaskID Uniqueness Validation (CRITICAL)
+#### 7.1 TaskID Uniqueness Validation
 - **Scan ENTIRE file** and collect ALL TaskIDs
 - **Verify NO duplicate TaskIDs exist** - every TaskID must be unique
 - If duplicates found, STOP and rename all duplicates to unique TaskIDs
@@ -226,16 +226,16 @@ Recalculate and update:
 - **NO tasks** should have plain text descriptions without TaskID
 - **ALL TaskIDs** must be unique
 
-#### 7.3 File Structure Validation (CRITICAL)
+#### 7.3 File Structure Validation
 - **Verify EXACTLY 4 sections exist**: Header+Quick Stats, Active Tasks, Completed Tasks, Archive
 - **If any other sections exist** (e.g., "Recent Activity", "Notes", "Recently Completed", "This Week", "This Month", "Archives"), DELETE them entirely
 - The file must contain ONLY the 4 required sections
 
 #### 7.4 Organization Validation
-- **ZERO completed tasks** in Active Tasks section - **MUST VERIFY NO CHECKMARKED TASKS REMAIN**
+- **Zero completed tasks** in Active Tasks section - **must verify no checkmarked tasks remain**
 - **ALL completed tasks** in Completed Tasks section - no orphaned completed tasks
 - Completed Tasks section is a simple list with NO time-based subsections
-- **CRITICAL**: Active Tasks section must contain ONLY `- [ ]` (unchecked) tasks
+- Active Tasks section must contain only `- [ ]` (unchecked) tasks
 
 #### 7.5 Archive Validation
 - **Archive section exists** with single-line format only

@@ -69,7 +69,7 @@ terminating branch in this file is a stop; there are no blocks.
 ```bash
 /implement -f .workflows/plan/PURGE_DIRECT_STREAMING_TOOL_PLAN.md
 /implement -f .workflows/plan/FIX_CITATION_AGGREGATION_PLAN.md --phase 2
-/implement -f docs/plans/FIX_CITATION_AGGREGATION_PLAN.md --phase 2   # a set planned before 2026-11-04
+/implement -f docs/plans/FIX_CITATION_AGGREGATION_PLAN.md --phase 2   # an older set, planned under docs/plans/
 ```
 
 ### Wrong input
