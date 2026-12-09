@@ -74,6 +74,7 @@ deletes inside `~/.claude/commands/` and is safe to re-run.
 | `/implement` | Executes a plan: creates the tasks, applies the code |
 | `/analyze-orchestrator` | Runs a whole plan set as a swarm — a session per phase, resumable on any machine |
 | `/do` | Executes one existing task by TaskID |
+| `/brainstorm` | Opens a session on one task that traces the cause and proposes a fix, then waits for a go-ahead before implementing |
 | `/analyze-package` | Generates a package's code-quality analysis |
 | `/update-readme` | Creates or refreshes `package_readme.md` |
 | `/update-todos` | Creates or refreshes `todos.md` |
