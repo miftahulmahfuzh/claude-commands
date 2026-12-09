@@ -63,7 +63,10 @@ test('a session that said goodbye is never quiet, however long ago it said it', 
   storeSpy(on, { 'swarm/write-gate/phase/3': row({ status: 'done' }) })
 
   await $.session.start(START)
-  await clock.advance(6 * HOUR)
+  // Three hours, not six: past ABANDONED_MS (two hours), which is all "however long ago" has
+  // to mean here. Every simulated hour is 240 heartbeats, and six of them ran this test into
+  // its own 5 s limit about one run in five on a busy machine.
+  await clock.advance(3 * HOUR)
   const ui = await $.ui.mount(PANE)
 
   // THE FIX. Every row of a finished set used to read QUIET in yellow forever, because

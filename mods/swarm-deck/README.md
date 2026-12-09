@@ -62,7 +62,16 @@ highest rung that settles the question.
 | `QUIET` | stopped reporting and never said goodbye, within the last two hours | **yellow** |
 | `stale` | the same, but hours old: history, not an emergency | dim |
 
-`QUIET` is the only one that lights the band, and it is deliberately narrow. It used to
+A **gated member** (a `/brainstorm` session) has three more, because unlike a phase it is
+meant to stop once for a person:
+
+| Status | What it means | Colour |
+| :- | :- | :- |
+| `PROPOSAL` | it posted its proposal and waits for the go-ahead | **magenta** |
+| `WAITING` | it stopped without a proposal, or after the go-ahead: someone should look | **yellow** |
+| `closed` | landed, or closed as won't-fix. Sticky, like `done` | dim |
+
+Among a phase's states, `QUIET` is the only one that lights the band, and it is deliberately narrow. It used to
 mean nothing more than "no heartbeat for 60 seconds", which lumped together three
 unrelated things: a phase wedged mid-run, a phase that finished cleanly, and a row left
 over from last week. Rows are never deleted, so a finished set lit the band **forever** —
@@ -117,6 +126,36 @@ dialog, no clue — the hardest kind to notice.
 costs a turn and tokens* — times six sessions, times all night. `$.clock.every` runs
 outside any turn, so sessions report themselves for free. This is the one thing here that
 a settings hook, a skill, or an MCP server cannot do at all.
+
+**Gated members.** *Four brainstorm sessions in four windows, and no way to know which one
+has finished thinking.* `/brainstorm` opens a session that investigates one problem, posts a
+proposal and implements only on a go-ahead: a human gate on purpose, which is the one thing a
+phase must never have. `swarm.py launch --kind brainstorm --slug <set> --member <id>` starts
+it as a gated member, and the mod then:
+
+- keeps every guard a phase has. The wait is the **end of a turn**, never a dialog or a pager,
+  so nothing is loosened; the `AskUserQuestion` refusal says how to wait instead.
+- reports `WAITING` whenever its main loop has stopped, with no help from the model. A gated
+  session that is not working is waiting for someone by construction.
+- reads `swarm.py gate proposal | implementing | closed` off the session's own command line,
+  the way it reads a coordinator's `swarm.py verify`, to tell a proposal from a stall and a
+  closed card from either. The words live in `swarm.py`; the mod has no second vocabulary.
+- has each member write its set's name under its **launcher's** session id, so the launcher's
+  deck finds the set with no ledger and no directory to read, and starts watching the moment
+  it runs the launch.
+- lights the launcher's band (and every sibling's) with `P2-CC-A003: a proposal waiting for
+  your go (4m)`, and raises one native notification per wait, after the wait has been seen on
+  two refreshes. Never a wake: the answer is the person's to give, in the member's window.
+
+A phase never gains these states, whatever it runs, and an unknown `SWARM_KIND` is a phase.
+Both are pinned by tests, because a phase row that says "waiting for a person" would be the
+stall this mod exists to remove, drawn as a feature.
+
+**Go to its window.** *The deck says which session needs you; getting there was still a hunt
+through the tab bar.* Every row whose session is still alive and reported a tmux pane has a
+`go` button that runs `tmux switch-client -t <pane>`. Phases get it too. The pane id is the
+only thing handed to tmux, and only when it looks like one; where a surface has no `Button`
+the row draws without it.
 
 **The decision log.** *You wake up to six commits and no idea what was decided without
 you.* The "Decided without asking" review used to be reconstructed at the end of a run, so
@@ -270,7 +309,7 @@ claude --plugin-dir .      # load it live, hot-reloads on save
 
 ## Status
 
-Slices 1–6 shipped (see the design doc's checklist); 10 test files, 87 tests.
+Slices 1–6 and gated members shipped (see the design doc's checklist); 13 test files, 121 tests.
 
 Each phase publishes its own row into `$.store`, which is shared by every session on the
 machine, on a 15-second timer that runs *outside any turn* — so a coordinator watching ten
@@ -287,7 +326,7 @@ at the moment you need it. Staleness overrides reported status: a row that says 
 stopped heartbeating reads `QUIET`, and so does a row with no timestamp at all, because "I
 cannot tell when this last reported" is not evidence of health.
 
-`Box` and `Text` only, verified mounting in terminal, desktop and vscode — which is why the
+`Box` and `Text` (plus a `Button` per row where the surface has one), verified mounting in terminal, desktop and vscode — which is why the
 deck refuses `Raster` and `Image`, both terminal-only and both a minefield inside tmux.
 
 Verified end to end in a live tmux session: a forced `AskUserQuestion` came back refused with

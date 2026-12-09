@@ -75,15 +75,28 @@ in either stage. The proposal is the terminal message.
    ```bash
    python3 ~/.claude/skills/swarm/swarm.py launch \
        --name "<name>" --cwd "$HOME/.worktrees/$REPO/<name>" \
+       --kind brainstorm --slug "<set>" --member "<TaskID or slug>" \
        --model <--model, or fable by default> --force-model \
        --permission-mode <--permission-mode, or bypassPermissions by default> \
        --prompt "/brainstorm --run <TaskID, or the free text in quotes>"
    ```
 
+   `<set>` is one name for every brainstorm THIS session launches, so they show together:
+   `brainstorm-<this session's name>` (`python3 ~/.claude/skills/task/session.py name` prints
+   it; if that prints nothing, `brainstorm-<repo>-<YYYY-MM-DD>`). Reuse the same set name for
+   every later `/brainstorm` in this session.
+
+   `--kind brainstorm` is what puts the session on the deck: `/fleet` in this session lists
+   every brainstorm it launched with its state, the band above the prompt lights when one has
+   a proposal waiting, a notification is raised once per wait, and each row has a `go` button
+   that switches tmux to that session's window. Without those three flags the session runs
+   but nothing here can see it.
+
    `launch` names the tmux window; the session renames itself to the same name as its first step.
    If a window of that name already exists, `launch` refuses: tell the user it is already open
    instead of starting a second one.
-6. **Report** in two or three lines per target: the window name, the worktree path, the task title, and that the proposal will
+6. **Report** in two or three lines per target: the window name, the worktree path, the task title, that
+   `/fleet` in this session shows them all and will say when a proposal is waiting, and that the proposal will
    appear in that window and nothing is changed until they approve it there. Then stop. Do not
    investigate the problem yourself in this session.
 
@@ -133,7 +146,18 @@ Work the way a careful engineer would with a debugger and a terminal, one visibl
 4. **Hunt for why your own explanation is wrong** before believing it. A cause is established
    only when a raw output or a line of code shows it.
 
-Then write the proposal and **end the turn**:
+Then mark the gate, write the proposal and **end the turn**, in that order:
+
+```bash
+python3 ~/.claude/skills/swarm/swarm.py gate proposal
+```
+
+That one command is how the session that launched you learns a proposal is waiting: its deck
+turns your row to `PROPOSAL`, lights its band and raises a notification. Run it as its own
+Bash call, immediately before the final message. If you stop for any other reason without it
+(you are blocked, the target does not exist), your row reads `WAITING` instead, which asks for
+a person just as loudly but says nobody knows why. Never use `AskUserQuestion` to wait: it is
+refused in this session, because a dialog is invisible from the deck.
 
 ```
 PROPOSAL: <TaskID or slug> — <title>
@@ -162,15 +186,27 @@ Stage 2 starts only on an explicit go-ahead in this session ("go", "implement it
 it"). A question, a comment on the proposal or silence is not a go-ahead: answer it, revise the
 proposal if needed, and stop again.
 
+If the reply is a question or a change to the proposal, answer it, post the revised proposal as
+the final message and end the turn again. The gate stays at `proposal`; there is nothing to
+re-run.
+
 - **"no" / won't fix**: move the card to Completed Tasks marked `Won't fix`, with the cause and
   the reason in two lines, commit and push that one file (via the `pusher` agent, pushing `HEAD:<default branch>` after a
-  rebase), remove the worktree and the branch, and finish.
+  rebase), remove the worktree and the branch, run `python3 ~/.claude/skills/swarm/swarm.py gate closed`,
+  and finish.
 - **Free-text target that turns out worth fixing**: create its card first (`/update-todos` in the
   package the fix belongs to) so Stage 2 has something to close.
 
 ### Stage 2: Implement, land, close the card (unattended from here)
 
-After the go-ahead, never ask again; decide and record decisions.
+After the go-ahead, never ask again; decide and record decisions. First, as its own Bash call:
+
+```bash
+python3 ~/.claude/skills/swarm/swarm.py gate implementing
+```
+
+It tells the deck the proposal is no longer waiting. From here a stop means something went
+wrong, and the deck says so.
 
 1. **Worktree.** You are already in it (Step 0). `git fetch origin` and rebase it on
    `origin/<default branch>` before editing, since the proposal may have waited a while.
@@ -186,8 +222,11 @@ After the go-ahead, never ask again; decide and record decisions.
    line, what was changed, and how it was verified (and where: staging, production not yet).
    Update the file's Quick Stats. Commit and push that with the `pusher` agent. Remove the
    worktree and the branch.
-6. **Final message**: what landed (SHA), what was verified and where, what was not, and anything
+6. **Close the gate**: `python3 ~/.claude/skills/swarm/swarm.py gate closed`, as its own Bash
+   call. The deck stops asking for anyone on this row.
+7. **Final message**: what landed (SHA), what was verified and where, what was not, and anything
    the user must still do (a production deploy is theirs unless the repo says otherwise).
 
 If verification fails, do not ship: report the failure with its output, leave the card active
-with a `Status` line saying what was tried, and stop.
+with a `Status` line saying what was tried, and stop. Do NOT run `gate closed`: the row then
+reads `WAITING`, which is the truth.

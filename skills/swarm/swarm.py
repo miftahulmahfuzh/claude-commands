@@ -615,10 +615,24 @@ def thread_cap_env(environ=None):
     return out
 
 
-IDENTITY = ("SWARM_SLUG", "SWARM_PHASE", "SWARM_COORDINATOR")
+IDENTITY = ("SWARM_SLUG", "SWARM_PHASE", "SWARM_COORDINATOR", "SWARM_KIND")
+
+# A GATED member of a set: a session that stops once, on purpose, for a person -- /brainstorm
+# posts a proposal and implements only on a go-ahead. The swarm-deck mod reads SWARM_KIND and
+# gives such a session the states a phase must never have (see GATE_STATES). One kind exists;
+# the mod treats any other word as a phase, so a typo here cannot make a phase ask.
+GATED_KINDS = ("brainstorm",)
+
+# What a gated member says about itself with `swarm.py gate <state>`. The mod reads the
+# state off the command line; this is the one place the words are defined.
+GATE_STATES = {
+    "proposal": "the proposal is posted; this session waits for the go-ahead",
+    "implementing": "the go-ahead came; this session is unattended again until it stops",
+    "closed": "landed, or closed as won't-fix; the deck stops asking for anyone",
+}
 
 
-def identity_env(slug, phase, coordinator=None):
+def identity_env(slug, phase, coordinator=None, kind=None):
     """`-e VAR=value` pairs telling a child which phase of which set it is.
 
     The swarm-deck mod reads these to arm its no-ask guard. It needs an answer BEFORE
@@ -636,6 +650,10 @@ def identity_env(slug, phase, coordinator=None):
     out = ["-e", f"SWARM_SLUG={slug}", "-e", f"SWARM_PHASE={phase}"]
     if coordinator:
         out += ["-e", f"SWARM_COORDINATOR={coordinator}"]
+    # Only a kind this file knows: the mod would read anything else as a phase anyway, and
+    # an env var that means nothing is one more thing to wonder about in a failing session.
+    if kind in GATED_KINDS:
+        out += ["-e", f"SWARM_KIND={kind}"]
     return out
 
 
@@ -710,7 +728,7 @@ def resolve_model(requested, force_model=False, path=None, now_ms=None):
 
 
 def spawn_argv(name, cwd, prompt, permission_mode=None, model=None, keep_open=True,
-               environ=None, slug=None, phase=None, coordinator=None):
+               environ=None, slug=None, phase=None, coordinator=None, kind=None):
     inner = ["claude", "-n", name]
     if permission_mode:
         inner += ["--permission-mode", permission_mode]
@@ -724,7 +742,7 @@ def spawn_argv(name, cwd, prompt, permission_mode=None, model=None, keep_open=Tr
         command += "; exec ${SHELL:-/bin/sh}"
     return (["tmux", "new-window", "-d", "-n", name, "-c", cwd]
             + thread_cap_env(environ)
-            + identity_env(slug, phase, coordinator)
+            + identity_env(slug, phase, coordinator, kind)
             + parent_env(environ)
             + ["-P", "-F", "#{window_id} #{pane_id}", command])
 
@@ -2624,7 +2642,22 @@ def cmd_launch(args):
     model, label, refusal = resolve_model(args.model, getattr(args, "force_model", False))
     if refusal:
         return soft(refusal, hint="pass --model sonnet, or --force-model to run it anyway")
-    argv = spawn_argv(name, cwd, args.prompt, args.permission_mode, model)
+    # A launch is anonymous unless it is given a whole identity. --kind without the set and
+    # the member's id would start a session the deck cannot place, and it would look fine.
+    slug, member, kind = getattr(args, "slug", None), getattr(args, "member", None), getattr(args, "kind", None)
+    if kind and not (slug and member):
+        return soft("--kind needs --slug and --member",
+                    hint="e.g. --kind brainstorm --slug brainstorm-<launcher> --member P1-CC-A001")
+    if bool(slug) != bool(member):
+        return soft("--slug and --member go together: a set with no member id, or a member "
+                    "with no set, arms nothing in the child")
+    if slug and not kind:
+        return soft("--slug/--member on a launch need --kind: a phase of a ledgered set is "
+                    "started with `spawn`, which records it",
+                    hint=f"--kind is one of: {', '.join(GATED_KINDS)}")
+    argv = spawn_argv(name, cwd, args.prompt, args.permission_mode, model,
+                      slug=slugify(slug) if slug else None, phase=slugify(member) if member else None,
+                      coordinator=getattr(args, "coordinator", None), kind=kind)
     trust = ensure_trusted(cwd, repo, enabled=not args.no_trust)
 
     if args.dry_run:
@@ -2656,10 +2689,36 @@ def cmd_launch(args):
     window, _, pane = handle.partition(" ")
     out = {"swarm": True, "launched": name, "window": window, "pane": pane.strip(), "model": label,
            "cwd": cwd, "trust": trust, "prompt": args.prompt}
+    if kind:
+        out["set"] = slugify(slug)
+        out["member"] = slugify(member)
+        out["kind"] = kind
+        out["deck"] = f"/fleet shows it in this session; /fleet {slugify(slug)} from any other"
     if not args.permission_mode:
         out["warning"] = ("no --permission-mode given: an unattended session on a mode "
                           "that prompts will stop at the first prompt and wait all night")
     print(json.dumps(out, indent=2))
+    return 0
+
+
+def cmd_gate(args, environ=None):
+    """Say where this gated session stands. The swarm-deck mod reads it off the command line.
+
+    The deck already knows when a gated session's turn has ended; it cannot know WHY. This
+    is the session's own word for it, and the only thing that separates "a proposal is
+    waiting for you" from "it stopped and nobody knows why" on the launcher's band.
+
+    It changes no file and talks to nobody: the mod's tool.call hook sees the command and
+    republishes the session's row. Run anywhere else it is refused, so a phase or a person's
+    own session that runs it by mistake is told, instead of believing something was recorded.
+    """
+    env = os.environ if environ is None else environ
+    slug, member, kind = env.get("SWARM_SLUG"), env.get("SWARM_PHASE"), env.get("SWARM_KIND")
+    if kind not in GATED_KINDS or not slug or not member:
+        return soft("this is not a gated session, so there is no gate to mark",
+                    hint="`gate` is for a session started by `launch --kind brainstorm`")
+    print(json.dumps({"swarm": True, "gate": args.state, "set": slug, "member": member,
+                      "means": GATE_STATES[args.state]}, indent=2))
     return 0
 
 
@@ -2949,6 +3008,16 @@ def selftest():
     eq("the coordinator is optional, the identity is not",
        [a for a in identity_env("s", 1) if a != "-e"],
        ["SWARM_SLUG=s", "SWARM_PHASE=1"])
+
+    # A gated member carries its kind; a phase never does, and an unknown kind is dropped.
+    eq("a gated member is told its kind",
+       [a for a in identity_env("bs", "P1-CC-A001", kind="brainstorm") if a != "-e"],
+       ["SWARM_SLUG=bs", "SWARM_PHASE=P1-CC-A001", "SWARM_KIND=brainstorm"])
+    eq("a phase carries no kind", [a for a in identity_env("s", 1) if "KIND" in a], [])
+    eq("an unknown kind is not passed on",
+       [a for a in identity_env("s", 1, kind="whatever") if "KIND" in a], [])
+    eq("a kind with no identity arms nothing", identity_env(None, None, kind="brainstorm"), [])
+    eq("a TaskID survives as a member id, case and all", slugify("P1-CC-A001"), "P1-CC-A001")
 
     # The parent's session id travels to the child so mcp-notes can draw an exact
     # parent link instead of guessing one from names -- see parent_env.
@@ -3427,6 +3496,15 @@ def main(argv=None):
                    help="launch even if a window of this name already exists "
                         "(default: refuse -- a second session on one plan burns a whole "
                         "model budget for nothing)")
+    p.add_argument("--kind", choices=GATED_KINDS,
+                   help="launch a gated member of a set: it shows on /fleet and lights the "
+                        "launcher's band when it waits for a person")
+    p.add_argument("--slug", help="with --kind: the set the session belongs to")
+    p.add_argument("--member", help="with --kind: the session's id in that set, e.g. a TaskID")
+    p.add_argument("--coordinator", help="with --kind: the launcher's session name, if known")
+
+    p = sub.add_parser("gate", help="in a gated session: say where it stands")
+    p.add_argument("state", choices=sorted(GATE_STATES))
 
     p = sub.add_parser("lease", help="run a command holding a FIFO lease on a shared resource")
     p.add_argument("--status", action="store_true", help="list holders and the queue")
@@ -3458,7 +3536,7 @@ def main(argv=None):
     return {"init": cmd_init, "waves": cmd_waves, "spawn": cmd_spawn,
             "reap": cmd_reap, "report": cmd_report, "land": cmd_land,
             "verify": cmd_verify, "status": cmd_status, "watch": cmd_watch, "doctor": cmd_doctor,
-            "find": cmd_find, "track": cmd_track, "launch": cmd_launch, "lease": cmd_lease,
+            "find": cmd_find, "track": cmd_track, "launch": cmd_launch, "gate": cmd_gate, "lease": cmd_lease,
             "selftest": lambda _: selftest()}[args.cmd](args)
 
 

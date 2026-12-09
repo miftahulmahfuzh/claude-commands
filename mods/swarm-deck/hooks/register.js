@@ -22,6 +22,31 @@ let swarm = null
 let me = null
 let headless = false
 
+/**
+ * A GATED member: a session of a set that, unlike a phase, is meant to stop and wait for a
+ * person exactly once -- /brainstorm investigates, posts a proposal, and implements only on
+ * a go-ahead. `swarm.py launch --kind brainstorm` says so with SWARM_KIND.
+ *
+ * It keeps every guard a phase has (the wait is the END OF A TURN, never a dialog or a pager,
+ * so nothing here loosens), and adds the one thing a phase must never have: states that mean
+ * "a person is needed", which light the band and notify the session that launched it.
+ *
+ *   gate        what the session last said about itself with `swarm.py gate <state>`:
+ *                 proposal      its proposal is posted; it waits for the go-ahead
+ *                 implementing  the go-ahead came; it is unattended again until it stops
+ *                 closed        landed, or closed as won't-fix. Sticky, never alarms.
+ *   waitingSince  when its main loop last went from working to waiting on a person
+ *   parent      the id of the session that launched it (CC_PARENT_SESSION), which is how
+ *               that session's deck finds the set with no ledger to read
+ *   pane        this session's tmux pane, so the deck can switch to it
+ */
+const GATED = 'brainstorm'
+const GATES = ['proposal', 'implementing', 'closed']
+let gate = null
+let waitingSince = null
+let parent = null
+let pane = null
+
 /** Three missed heartbeats: a row this old has no live writer behind it. */
 const CLAIM_MS = 45000
 
@@ -106,6 +131,36 @@ async function ownsRow($) {
   }
 }
 
+/**
+ * The fields that say WHO a row is. One function, so the heartbeat and the goodbye can never
+ * disagree about a row's shape -- they used to be two hand-copied object literals.
+ */
+function whoami() {
+  return {
+    slug: swarm.slug,
+    phase: swarm.phase,
+    kind: swarm.kind,
+    session: me,
+    coordinator: swarm.coordinator || null,
+    parent: parent,
+    pane: pane,
+  }
+}
+
+/** True in a gated member (see GATED). False in a phase and outside a swarm. */
+function gated() {
+  return swarm !== null && swarm.kind === GATED
+}
+
+/**
+ * What a gated member's row says once its main loop has stopped: it is waiting on a person
+ * unless it said it was closed. A phase never calls this.
+ */
+function gatedRest() {
+  if (gate === 'closed') return 'closed'
+  return gate === 'proposal' ? 'proposal' : 'waiting'
+}
+
 /** The forks this phase settled alone -- same one-writer rule as the row. */
 function decisionKey() {
   return 'swarm/' + swarm.slug + '/decided/' + swarm.phase
@@ -124,8 +179,42 @@ function sentKey() {
  * stall as the phase's own test run hanging. A backgrounded command returns at once and
  * is the session's to poll, so it is not tracked.
  */
+/**
+ * `swarm.py gate <state>` as a gated member runs it, or null. The command is the session's
+ * own word about where it stands, read off the command line the same way a coordinator's
+ * `swarm.py verify` is: swarm.py stays the one place the vocabulary is defined, and the mod
+ * needs no second channel a model could forget to use differently.
+ *
+ * Quoted text is blanked first, so a commit message or an echo that merely mentions the
+ * command marks nothing.
+ */
+function gateMark(command) {
+  const m = /swarm\.py\S*\s+gate\s+([a-z]+)\b/.exec(bare(command || ''))
+  return m && GATES.includes(m[1]) ? m[1] : null
+}
+
+/** True for the Bash call that launches a gated member: this session is about to be a parent. */
+function launchesGated(command) {
+  const text = bare(command || '')
+  return /swarm\.py\S*\s+launch\b/.test(text) && new RegExp('--kind[=\\s]+' + GATED + '\\b').test(text)
+}
+
 async function watch($, e, next) {
   if (swarm === null) {
+    // This session is launching a gated member. Its deck may never have started (a repo that
+    // has run no orchestrated set starts no timer), and the member's row is seconds away --
+    // so start watching now, or the proposal it posts later lights nothing here.
+    if (e.tool === 'Bash' && launchesGated(e.command)) {
+      try {
+        return await next(e)
+      } finally {
+        try {
+          startDeckTimer($)
+        } catch (err) {
+          // No timer: /fleet still reads the set on demand.
+        }
+      }
+    }
     // The coordinator reading its set from git: from here on it knows every phase's state
     // as of now. Stamped at the START of the call, so nothing that lands during it counts.
     if (e.tool === 'Bash' && /swarm\.py\S*\s+(verify|reap|land)\b/.test(String(e.command || ''))) {
@@ -139,6 +228,15 @@ async function watch($, e, next) {
   }
   lastTool = e.tool
   if (e.tool !== 'Bash' || e.run_in_background === true) return next(e)
+  // Only the main loop speaks for the session: a subagent's shell is not its word.
+  const mark = gated() && e.agentId === undefined ? gateMark(e.command) : null
+  if (mark !== null) {
+    // Recorded once the command has RUN, so a call a hook refused marks nothing.
+    const result = await next(e)
+    gate = mark
+    await publish($)
+    return result
+  }
   const entry = {
     command: String(e.command || '').slice(0, 300),
     startedAt: await $.clock.now(),
@@ -170,12 +268,10 @@ async function publish($) {
     // A session too young to have usage still deserves a row.
   }
   try {
-    await $.store.set(rowKey(), {
-      slug: swarm.slug,
-      phase: swarm.phase,
-      session: me,
-      coordinator: swarm.coordinator || null,
+    await $.store.set(rowKey(), Object.assign(whoami(), {
       status: phaseState,
+      gate: gate,
+      waitingSince: waitingSince,
       turns: turns,
       lastTool: lastTool,
       contextPct: contextPct,
@@ -184,7 +280,7 @@ async function publish($) {
       undelivered: undelivered,
       shells: shells,
       updatedAt: await $.clock.now(),
-    })
+    }))
   } catch (err) {
     // The deck will show this row as stale, which is the correct reading.
   }
@@ -202,6 +298,23 @@ const LADDER = [
 
 /** Build the refusal Claude reads in place of the dialog. */
 function denyText(where) {
+  if (where.kind === GATED) {
+    return [
+      'AskUserQuestion is refused in this session: it is the gated session ' + where.phase +
+        ' of the set "' + where.slug + '".',
+      '',
+      'This session has exactly one way to wait for a person: END THE TURN. A dialog here',
+      'is invisible from the deck that is watching it, so the person it is waiting for',
+      'never learns that it is waiting.',
+      '',
+      'If you are investigating: decide how to investigate yourself, and keep going.',
+      'If you have a proposal: run `python3 ~/.claude/skills/swarm/swarm.py gate proposal`,',
+      'write the proposal as your final message, and end the turn. The answer arrives as',
+      'the next prompt.',
+      'If you have the go-ahead: finish without asking, on the precedence ladder:',
+      LADDER,
+    ].join('\n')
+  }
   return [
     'AskUserQuestion is refused in this session: it is phase ' + where.phase +
       ' of the swarm set "' + where.slug + '", which runs unattended.',
@@ -319,12 +432,10 @@ async function finish($) {
   if (!(await ownsRow($))) return
   phaseState = 'done'
   try {
-    await $.store.set(rowKey(), {
-      slug: swarm.slug,
-      phase: swarm.phase,
-      session: me,
-      coordinator: swarm.coordinator || null,
+    await $.store.set(rowKey(), Object.assign(whoami(), {
       status: 'done',
+      gate: gate,
+      waitingSince: null,
       turns: turns,
       lastTool: lastTool,
       contextPct: null,
@@ -333,7 +444,7 @@ async function finish($) {
       undelivered: undelivered,
       shells: [],
       updatedAt: await $.clock.now(),
-    })
+    }))
   } catch (err) {
     // The row stays at its last heartbeat and ages into `stale`, which is wrong but not
     // alarming -- the failure mode errs towards silence, which is correct for an exit.
@@ -729,6 +840,9 @@ let owner = false
 /** What the last refresh saw, so a wake names only what changed. Null until seeded. */
 let seen = null
 
+/** The gated members already announced to this session (see attention). Null until seeded. */
+let told = null
+
 // What THIS session already knows, when it is the coordinator. Each is a fact the deck can
 // observe directly, and each makes a wake redundant (see changes):
 //   inbox   the peer messages this session received -- a phase's own report, delivered
@@ -797,6 +911,9 @@ function shown(row, now) {
   const age = missing(row.updatedAt) ? Infinity : now - row.updatedAt
   // A session that said goodbye is never quiet, however long ago it said it.
   if (row.status === 'done') return { label: 'done', dim: true, alarm: false }
+  // Nor is a gated member that closed its card: whatever happens to the window afterwards
+  // is housekeeping, and it must not light a band about work that is finished.
+  if (row.status === 'closed') return { label: 'closed', dim: true, alarm: false }
   if (age > ABANDONED_MS) return { label: 'stale', dim: true, alarm: false }
   // Stale beats working: a row that says "working" and stopped updating is the exact
   // picture of the stall this mod removes, and it must not read as healthy.
@@ -806,7 +923,64 @@ function shown(row, now) {
   if (row.status === 'finalizing') return { label: 'finalizing', color: 'cyan', alarm: false }
   if (row.status === 'finished') return { label: 'finished', color: 'cyan', alarm: false }
   if (row.status === 'starting') return { label: 'starting', dim: true, alarm: false }
+  // A gated member that stopped is waiting on a person, by construction. `needs` (not
+  // `alarm`) keeps it apart from QUIET and SHELL: those say something is WRONG, these say
+  // something is READY, and the band words them differently.
+  if (row.status === 'proposal') return { label: 'PROPOSAL', color: 'magenta', alarm: false, needs: 'proposal' }
+  if (row.status === 'waiting') return { label: 'WAITING', color: 'yellow', alarm: false, needs: 'waiting' }
   return { label: 'idle', dim: true, alarm: false }
+}
+
+/**
+ * Order rows the way a person counts them: phases by number, and ids that are not numbers
+ * (a gated member is named by its TaskID) by name. `Number(a) - Number(b)` alone is NaN for
+ * those, which leaves the order to whatever the store returned and makes rows jump about.
+ */
+function byPhase(a, b) {
+  const x = Number(a.phase)
+  const y = Number(b.phase)
+  const xn = !isNaN(x)
+  const yn = !isNaN(y)
+  if (xn && yn) return x - y
+  if (xn !== yn) return xn ? -1 : 1
+  return String(a.phase).localeCompare(String(b.phase))
+}
+
+/** How a row is named in a sentence: `phase 4`, or a gated member's own id. */
+function who(row) {
+  return row.kind === GATED ? String(row.phase) : 'phase ' + row.phase
+}
+
+/** A tmux pane id as tmux prints it. Nothing else is ever handed to tmux. */
+function isPaneId(text) {
+  return typeof text === 'string' && /^%\d+$/.test(text)
+}
+
+/**
+ * The gated members waiting on a person that this session should hear about, once each.
+ * Pure, and seeded like `milestones`: whatever already waits when the deck first reads the
+ * set is history, so a reload never re-announces it.
+ *
+ * A row must have been seen waiting on TWO refreshes before it is announced. One reading
+ * catches a session between two turns of the same piece of work, and a notification for a
+ * wait that lasted a second is the noise that teaches a person to ignore the next one.
+ */
+function attention(prev, rows, now) {
+  const next = { told: Object.assign({}, prev ? prev.told : {}), pending: {} }
+  const lines = []
+  for (const row of rows) {
+    const view = shown(row, now)
+    if (!view.needs) continue
+    const key = row.phase + '|' + view.needs + '|' + (missing(row.waitingSince) ? '' : row.waitingSince)
+    if (next.told[key]) continue
+    if (!prev) { next.told[key] = true; continue }
+    if (!(prev.pending && prev.pending[key])) { next.pending[key] = true; continue }
+    next.told[key] = true
+    lines.push(view.needs === 'proposal'
+      ? who(row) + ' has a proposal waiting for your go'
+      : who(row) + ' stopped and is waiting for you')
+  }
+  return { next: next, lines: lines }
 }
 
 /**
@@ -841,6 +1015,43 @@ async function discover($) {
   }
 }
 
+/** Where a gated member records the set its launcher should watch. One key per launcher. */
+function launcherKey(session) {
+  return 'swarm-launcher/' + session
+}
+
+/**
+ * The gated set THIS session launched, or null.
+ *
+ * A gated set has no ledger and no directory under .workflows/orchestration/, so `discover`
+ * cannot see it. Each member writes its set's name under its launcher's session id instead,
+ * and the launcher reads that one key: no scan of the store, and no second place that has
+ * to agree about what the set is called.
+ *
+ * Only while a member is still live. Rows are never deleted, so without this a session
+ * would keep adopting a set whose members all closed last week.
+ */
+async function launched($) {
+  try {
+    const id = me || await $.session.id()
+    if (!id) return null
+    const note = await $.store.get(launcherKey(id))
+    if (!note || typeof note.slug !== 'string' || !note.slug) return null
+    const prefix = 'swarm/' + note.slug + '/phase/'
+    const now = await $.clock.now()
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith(prefix)) continue
+      const row = await $.store.get(key)
+      if (!row) continue
+      const label = shown(row, now).label
+      if (label !== 'done' && label !== 'stale' && label !== 'closed') return note.slug
+    }
+    return null
+  } catch (err) {
+    return null
+  }
+}
+
 /**
  * Choose among the discovered sets: { slug } when one is the answer, else { sets } to
  * list for the user.
@@ -861,7 +1072,6 @@ async function discover($) {
  */
 async function pick($) {
   const found = await discover($)
-  if (found.names.length === 0) return { sets: [] }
   let me = null
   try {
     me = await $.session.id()
@@ -879,6 +1089,12 @@ async function pick($) {
     if (ledger && me && ledger.coordinator_session_id === me) return { slug: name }
     if (!(ledger && ledger.landed)) live.push(name)
   }
+  // 3. A gated set this session launched is its own too, and as certain as a ledger that
+  //    names it: the members wrote this session's id themselves. It ranks below a set this
+  //    session COORDINATES (that one has phases to land) and above every guess.
+  const mine = await launched($)
+  if (mine !== null) return { slug: mine }
+  if (found.names.length === 0) return { sets: [] }
   if (live.length === 1) return { slug: live[0] }
   return { sets: live.length > 0 ? live : found.names }
 }
@@ -951,8 +1167,8 @@ async function refresh($) {
       // One unreadable key must not blank the whole deck.
     }
   }
-  rows.sort((a, b) => Number(a.phase) - Number(b.phase))
-  latest.sort((a, b) => Number(a.phase) - Number(b.phase))
+  rows.sort(byPhase)
+  latest.sort(byPhase)
   // The watched set changed while the store was being read: these rows are the old set's.
   if (fleetSlug !== slug) return
   fleet = rows
@@ -961,6 +1177,21 @@ async function refresh($) {
   $.ui.invalidate('ui.render')
   // A phase is never woken by its own deck: only the set's live coordinator acts on it.
   if (swarm !== null) return
+  // The session that launched a gated set hears, natively and once, when one of its members
+  // is ready for it. A notification, never a wake: the answer is the person's to give, in
+  // the member's own window, and a turn spent here telling them so would buy nothing.
+  if ((await launched($)) === slug) {
+    const heard = attention(told && told.slug === slug ? told : null, rows, await $.clock.now())
+    if (fleetSlug !== slug) return
+    told = Object.assign({ slug: slug }, heard.next)
+    for (const line of heard.lines) {
+      try {
+        await $.ui.notify(line, { title: 'swarm ' + slug })
+      } catch (err) {
+        // No channel: the band and the deck still say it.
+      }
+    }
+  }
   const ledger = await ownLedger($, slug)
   const runtime = ledger !== null ? await runtimeFacts($, slug) : { closed: new Set(), watch: null }
   const now = await $.clock.now()
@@ -1327,22 +1558,26 @@ async function draw($, e) {
     children.push(Text({ dimColor: true, children: ['Rows appear as sessions start.'] }))
   }
 
+  // One column wide enough for the longest name: a TaskID is longer than `p12`.
+  const nameWidth = fleet.reduce((n, row) => Math.max(n, tag(row).length), 4)
+  let waiting = 0
   for (const row of fleet) {
     // A row with no timestamp at all is QUIET too. "I cannot tell when this last
     // reported" is not evidence that it is healthy, and on a deck built to spot
     // sessions that went quiet, the unknown case must fall on the safe side.
     const view = shown(row, now)
+    if (view.needs) waiting += 1
     children.push(Box({
       flexDirection: 'row',
       columnGap: 2,
       children: [
-        Text({ children: ['p' + String(row.phase).padEnd(3)] }),
+        Text({ children: [tag(row).padEnd(nameWidth)] }),
         Text({ color: view.color, dimColor: view.dim === true,
                children: [view.label.padEnd(10)] }),
         Text({ dimColor: true, children: [bar(row.contextPct)] }),
         Text({ dimColor: true, children: [String(row.lastTool || '--').padEnd(10)] }),
-        Text({ dimColor: true, children: [ago(now, row.updatedAt)] }),
-      ],
+        Text({ dimColor: true, children: [view.needs ? ago(now, row.waitingSince) : ago(now, row.updatedAt)] }),
+      ].concat(jump($, el, row, view)),
     }))
     // Every running shell, so a long one is visible before it crosses the line, and the
     // ones past it in yellow. Width-capped: a command is one line on the deck.
@@ -1355,6 +1590,13 @@ async function draw($, e) {
         children: ['     sh ' + ago(now, s.startedAt).padEnd(5) + ' ' + oneLine(s.command, width)],
       }))
     }
+  }
+
+  if (waiting > 0) {
+    children.push(Text({ children: [' '] }))
+    children.push(Text({ color: 'magenta', children: [waiting + ' waiting for you'] }))
+    children.push(Text({ dimColor: true,
+      children: ['Answer in that session\'s own window: "go" to implement, "no" to close it.'] }))
   }
 
   if (leaseLines.length > 0) {
@@ -1395,6 +1637,49 @@ async function draw($, e) {
   return Box({ flexDirection: 'column', children: children })
 }
 
+/** `phase 2, 4` for phases, as the band has always said it; a gated member by its id. */
+function names(rows) {
+  const phases = rows.filter(r => r.kind !== GATED).map(r => r.phase)
+  const ids = rows.filter(r => r.kind === GATED).map(r => String(r.phase))
+  return (phases.length > 0 ? ['phase ' + phases.join(', ')] : []).concat(ids).join(', ')
+}
+
+/** A row's name on the deck: `p4` for a phase, a gated member's id as it is written. */
+function tag(row) {
+  return row.kind === GATED ? String(row.phase) : 'p' + String(row.phase)
+}
+
+/**
+ * The control that switches tmux to a row's session, as a one-element list (or none).
+ *
+ * Only for a session that is still there and told us its pane, and only where the surface
+ * has a Button: the deck must still draw where it does not. The pane id is the only thing
+ * handed to tmux, and only when it looks like one.
+ */
+function jump($, el, row, view) {
+  if (typeof el.Button !== 'function' || !isPaneId(row.pane)) return []
+  if (view.label === 'done' || view.label === 'stale' || view.label === 'QUIET') return []
+  const name = tag(row)
+  return [el.Button({
+    key: 'go:' + row.phase,
+    plain: true,
+    onPress: async () => {
+      try {
+        const ran = await $.process.run(['tmux', 'switch-client', '-t', row.pane], { timeoutMs: 5000 })
+        await $.ui.toast(ran.exitCode === 0 ? 'Switched to ' + name
+          : 'Could not switch to ' + name + ': ' + String(ran.stderr || 'tmux failed').trim().split('\n')[0])
+      } catch (err) {
+        try {
+          await $.ui.toast('Could not switch to ' + name + ': tmux did not run')
+        } catch (err2) {
+          // Nothing to say it with.
+        }
+      }
+    },
+    children: ['go'],
+  })]
+}
+
 /**
  * What, if anything, needs a person right now. Null means draw nothing.
  *
@@ -1413,19 +1698,32 @@ function alarm(now) {
     if (row.undelivered > 0 && view.label !== 'done' && view.label !== 'stale') lost.push(row)
   }
   if (lost.length > 0) {
-    return 'phase ' + lost.map(r => r.phase).join(', ') +
+    return names(lost) +
       ': a report reached nobody -- check the coordinator name in the ledger'
   }
   const shelled = quiet.filter(r => shown(r, now).label === 'SHELL')
   const silent = quiet.filter(r => shown(r, now).label !== 'SHELL')
   if (silent.length > 0) {
     const worst = silent.map(r => ago(now, r.updatedAt)).join(', ')
-    return 'phase ' + silent.map(r => r.phase).join(', ') + ' has gone quiet (' + worst + ')'
+    return names(silent) + ' has gone quiet (' + worst + ')'
+  }
+  // A gated member waiting on a person. Not its own row: the session that is waiting does
+  // not need a band telling it so, but its siblings and its launcher do.
+  const ready = fleet.filter(r => r.session !== me && shown(r, now).needs === 'proposal')
+  if (ready.length > 0) {
+    return ready.map(r => r.phase).join(', ') + ': ' + (ready.length > 1 ? 'proposals' : 'a proposal') +
+      ' waiting for your go (' + ready.map(r => ago(now, r.waitingSince)).join(', ') + ')'
+  }
+  const stopped = fleet.filter(r => r.session !== me && shown(r, now).needs === 'waiting')
+  if (stopped.length > 0) {
+    return stopped.map(r => r.phase).join(', ') + ' stopped without a proposal and ' +
+      (stopped.length > 1 ? 'are' : 'is') + ' waiting for you (' +
+      stopped.map(r => ago(now, r.waitingSince)).join(', ') + ')'
   }
   if (shelled.length > 0) {
     const r = shelled[0]
     const s = longShells(r, now)[0]
-    return 'phase ' + r.phase + ': a shell has run ' + ago(now, s.startedAt) + ' -- ' + oneLine(s.command, 60)
+    return who(r) + ': a shell has run ' + ago(now, s.startedAt) + ' -- ' + oneLine(s.command, 60)
   }
   return null
 }
@@ -1819,7 +2117,26 @@ export function register(on) {
       // heartbeat is started after it. A hook that throws partway is skipped, so if
       // starting the timer fails, this session still cannot ask -- it just goes dark on
       // the deck. The reverse order would trade the invariant for the dashboard.
-      swarm = { slug: slug, phase: phase, coordinator: await $.env.get('SWARM_COORDINATOR') }
+      // Anything but the one known kind is a phase: an unknown word must never turn a
+      // phase's rows into states that ask for a person.
+      const kind = (await $.env.get('SWARM_KIND')) === GATED ? GATED : 'phase'
+      swarm = { slug: slug, phase: phase, coordinator: await $.env.get('SWARM_COORDINATOR'), kind: kind }
+      try {
+        parent = (await $.env.get('CC_PARENT_SESSION')) || null
+        const tmuxPane = await $.env.get('TMUX_PANE')
+        pane = isPaneId(tmuxPane) ? tmuxPane : null
+      } catch (err) {
+        // No parent and no pane: the row still reports, it just cannot be jumped to.
+      }
+      // Tell the launcher which set to watch (see launched). Not from a headless child that
+      // merely inherited this identity, for the reason ownsRow gives.
+      if (kind === GATED && parent && !headless) {
+        try {
+          await $.store.set(launcherKey(parent), { slug: slug, at: await $.clock.now() })
+        } catch (err) {
+          // The launcher can still name the set: /fleet <slug>.
+        }
+      }
       // Outside any turn, so a coordinator watching ten phases spends no tokens to do
       // it. 15s is well under the pane's own redraw budget and far above the cost of a
       // single $.store.set.
@@ -1845,7 +2162,7 @@ export function register(on) {
     // Started in any repo that has ever run a set, not only when one was adopted: a
     // coordinator usually starts BEFORE its set exists, and a timer gated on adoption
     // would never start for it.
-    if (fleetSlug !== null || (await discover($)).names.length > 0) {
+    if (fleetSlug !== null || (await discover($)).names.length > 0 || (await launched($)) !== null) {
       // Store reads outside any turn cost no tokens, which is what makes an always-on
       // watch affordable, and what lets the band light in a session nobody opened the
       // deck in.
@@ -1977,7 +2294,9 @@ export function register(on) {
       turns += 1
       // `finalizing` is sticky: completion-handler's own turns must not drag the phase
       // back to `working`, or the endgame flickers and the deck stops meaning anything.
-      if (phaseState !== 'finalizing' && phaseState !== 'finished') phaseState = 'working'
+      // A gated member has no sticky endgame: whatever it was waiting for, a turn means it
+      // is working again. Its `gate` is what remembers where it stands.
+      if (gated() || (phaseState !== 'finalizing' && phaseState !== 'finished')) phaseState = 'working'
       await publish($)
     }
     return next(e)
@@ -1992,7 +2311,14 @@ export function register(on) {
       // The main loop's turn that ran completion-handler is over: the phase has handed
       // off and is only idling now. `finished`, not `idle`, is what lets a coordinator's
       // deck tell "done, act on me" from "between turns".
-      if (phaseState === 'finalizing') phaseState = 'finished'
+      if (gated()) {
+        // Its main loop stopped, so it is waiting on a person -- that is the whole meaning
+        // of a gated member, and the reason no model has to remember to say so. Stamped
+        // only on the way IN, so "waiting 12m" counts from when it began.
+        const rest = gatedRest()
+        if (phaseState !== rest) waitingSince = rest === 'closed' ? null : await $.clock.now()
+        phaseState = rest
+      } else if (phaseState === 'finalizing') phaseState = 'finished'
       else if (phaseState !== 'finished') phaseState = 'idle'
       await publish($)
     }
@@ -2004,7 +2330,9 @@ export function register(on) {
   // going to start anything new, which is exactly what you want to know when deciding
   // whether a wave is nearly through.
   on('agent.spawn', { subagentType: 'completion-handler' }, async ($, e, next) => {
-    if (swarm !== null) {
+    // Not a gated member: its endgame is its own `gate closed`, and `finalizing` is sticky
+    // in a way that would hide every wait that follows.
+    if (swarm !== null && !gated()) {
       phaseState = 'finalizing'
       await publish($)
     }
