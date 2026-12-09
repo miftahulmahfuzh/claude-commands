@@ -47,7 +47,9 @@ in either stage. The proposal is the terminal message.
      todos file, and stop.
    - free text: there is no card. Make a slug of three or four words from it.
 2. **Name.** One form, always, so the windows sort together and are found by reading the tab bar:
-   - a task: `brainstorm-<taskid in lower case>`, e.g. `brainstorm-p1-cc-a001`
+   - a task: `brainstorm-<TaskID exactly as the card writes it>`, e.g. `brainstorm-P1-CC-A001`.
+     Keep the upper case: the id is what the user reads on the tab, and it should look like the
+     id on the card. The worktree directory and branch carry the same name, case included.
    - free text: `brainstorm-<slug>`, e.g. `brainstorm-per-missing-in-sector-map`
 3. **Make sure the card is on the remote default branch.** The session works in a worktree cut
    from `origin/<default branch>`, so a card that exists only as an uncommitted or unpushed edit
