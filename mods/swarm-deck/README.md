@@ -62,13 +62,14 @@ highest rung that settles the question.
 | `QUIET` | stopped reporting and never said goodbye, within the last two hours | **yellow** |
 | `stale` | the same, but hours old: history, not an emergency | dim |
 
-A **gated member** (a `/brainstorm` session) has three more, because unlike a phase it is
+A **gated member** (a `/brainstorm` session) has four more, because unlike a phase it is
 meant to stop once for a person:
 
 | Status | What it means | Colour |
 | :- | :- | :- |
 | `PROPOSAL` | it posted its proposal and waits for the go-ahead | **magenta** |
 | `WAITING` | it stopped without a proposal, or after the go-ahead: someone should look | **yellow** |
+| `BACKGROUND` | its turn ended while an agent of its own is still running (a backgrounded Agent call), or a subagent's shell is still running: nobody is needed, Claude Code wakes it when that work ends. No band, no count, no notification. It turns `PROPOSAL` or `WAITING` once nothing of its own is in flight | cyan |
 | `closed` | landed, or closed as won't-fix. Sticky, like `done` | dim |
 
 Among a phase's states, `QUIET` is the only one that lights the band, and it is deliberately narrow. It used to
@@ -136,7 +137,15 @@ it as a gated member, and the mod then:
 - keeps every guard a phase has. The wait is the **end of a turn**, never a dialog or a pager,
   so nothing is loosened; the `AskUserQuestion` refusal says how to wait instead.
 - reports `WAITING` whenever its main loop has stopped, with no help from the model. A gated
-  session that is not working is waiting for someone by construction.
+  session that is not working is waiting for someone by construction, unless its turn ended
+  on work of its own: while `$.agent.list()` shows one of its agents `pending`, `running` or
+  `waiting`, it reports `BACKGROUND` instead. Its heartbeat moves it to `PROPOSAL` or `WAITING`,
+  stamping the wait from then, once that work ends. If the listing fails, it reports what it
+  always did. The deck also draws a `WAITING` or `PROPOSAL` row whose shells include a
+  subagent's as `BACKGROUND`.
+- words the deck's hint by the kind of wait: a `PROPOSAL` is answered `"go"` or `"no"` in the
+  member's window; a `WAITING` row already had its go-ahead (or never asked), so the hint says
+  to open its window and see why it stopped.
 - reads `swarm.py gate proposal | implementing | closed` off the session's own command line,
   the way it reads a coordinator's `swarm.py verify`, to tell a proposal from a stall and a
   closed card from either. The words live in `swarm.py`; the mod has no second vocabulary.

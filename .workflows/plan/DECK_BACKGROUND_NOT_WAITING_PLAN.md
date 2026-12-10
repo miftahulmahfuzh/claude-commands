@@ -6,7 +6,7 @@
 **Worktree:** `/home/miftah/.worktrees/claude-commands/deck-background-not-waiting`
 **Branch:** `feature/deck-background-not-waiting` (base: `HEAD` @ `381e977`)
 **Phases:** 1
-**Status:** planned
+**Status:** complete
 **Coordinator:** —
 
 ---
@@ -53,7 +53,7 @@ And: "Note also that "go" had already been given in that window, so the hint "go
 
 | # | Title | Satisfies | Package | Files | Depends on | Difficulty | Plan | TaskID | Card |
 |---|-------|-----------|---------|-------|-----------|------------|------|--------|------|
-| 1 | BACKGROUND state for gated members, and a state-aware hint | R1, R2 | `mods/swarm-deck` | 4 | — | NORMAL | `.workflows/plan/deck-background-not-waiting/phase-1.md` | — | — |
+| 1 | BACKGROUND state for gated members, and a state-aware hint | R1, R2 | `mods/swarm-deck` | 4 | — | NORMAL | `.workflows/plan/deck-background-not-waiting/phase-1.md` | P1-CL-A029 | — |
 
 ### Phase 1 — BACKGROUND state for gated members, and a state-aware hint
 **Satisfies:** R1, R2 (one small mod change; splitting it would leave two halves editing the same `shown()`/`draw()` code)

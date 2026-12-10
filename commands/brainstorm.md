@@ -206,7 +206,8 @@ python3 ~/.claude/skills/swarm/swarm.py gate implementing
 ```
 
 It tells the deck the proposal is no longer waiting. From here a stop means something went
-wrong, and the deck says so.
+wrong, and the deck says so (`WAITING`). Ending a turn to wait for a backgrounded agent of your
+own is not a stop: the deck shows `BACKGROUND`, and you are woken when the agent finishes.
 
 1. **Worktree.** You are already in it (Step 0). `git fetch origin` and rebase it on
    `origin/<default branch>` before editing, since the proposal may have waited a while.

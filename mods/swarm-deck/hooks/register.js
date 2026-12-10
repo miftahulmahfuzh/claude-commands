@@ -161,6 +161,44 @@ function gatedRest() {
   return gate === 'proposal' ? 'proposal' : 'waiting'
 }
 
+/**
+ * The agent states that mean work is still in flight. `idle` is a teammate between turns and
+ * the rest have ended, so none of those keeps a session busy.
+ */
+const LIVE = ['pending', 'running', 'waiting']
+
+/**
+ * True when an agent of this session is still in flight -- a backgrounded Agent call above all.
+ * False when none is, AND when the engine cannot say: a listing that fails leaves the row
+ * reading what it read before `background` existed, never a new state nobody can confirm.
+ */
+async function liveAgents($) {
+  try {
+    const agents = await $.agent.list()
+    return Array.isArray(agents) && agents.some(a => a !== null && typeof a === 'object' && LIVE.includes(a.status))
+  } catch (err) {
+    return false
+  }
+}
+
+/**
+ * Settle a gated member whose main loop is not in a turn. The ONE place its `phaseState` and
+ * `waitingSince` change together, so a `background` row can never carry a wait's start time.
+ *
+ * A main-loop turn also ends when the model backgrounds an Agent call and stops to wait for
+ * its notification. Claude Code wakes the session when that agent finishes, so nobody is
+ * needed yet: the row reads `background`, and only once nothing of its own is in flight does
+ * it read `proposal` or `waiting`, stamped at THAT moment. `closed` stays sticky whatever runs.
+ */
+async function settleGated($) {
+  const rest = gatedRest()
+  const state = rest !== 'closed' && (await liveAgents($)) ? 'background' : rest
+  if (phaseState !== state) {
+    waitingSince = state === 'proposal' || state === 'waiting' ? await $.clock.now() : null
+  }
+  phaseState = state
+}
+
 /** The forks this phase settled alone -- same one-writer rule as the row. */
 function decisionKey() {
   return 'swarm/' + swarm.slug + '/decided/' + swarm.phase
@@ -923,12 +961,25 @@ function shown(row, now) {
   if (row.status === 'finalizing') return { label: 'finalizing', color: 'cyan', alarm: false }
   if (row.status === 'finished') return { label: 'finished', color: 'cyan', alarm: false }
   if (row.status === 'starting') return { label: 'starting', dim: true, alarm: false }
+  // A gated member whose turn ended on work of its own -- a backgrounded agent -- is not
+  // waiting for anyone: Claude Code wakes it when that work ends. Nor is one that still reads
+  // `waiting` or `proposal` while a subagent's shell runs, which is how a member still on the
+  // mod before `background` existed shows the same thing. No `needs`: no band, no count, no
+  // notification.
+  if (row.status === 'background' || ((row.status === 'proposal' || row.status === 'waiting') && agentShell(row))) {
+    return { label: 'BACKGROUND', color: 'cyan', alarm: false }
+  }
   // A gated member that stopped is waiting on a person, by construction. `needs` (not
   // `alarm`) keeps it apart from QUIET and SHELL: those say something is WRONG, these say
   // something is READY, and the band words them differently.
   if (row.status === 'proposal') return { label: 'PROPOSAL', color: 'magenta', alarm: false, needs: 'proposal' }
   if (row.status === 'waiting') return { label: 'WAITING', color: 'yellow', alarm: false, needs: 'waiting' }
   return { label: 'idle', dim: true, alarm: false }
+}
+
+/** True when one of a row's running shells belongs to a subagent, not to its main loop. */
+function agentShell(row) {
+  return Array.isArray(row.shells) && row.shells.some(s => s !== null && typeof s === 'object' && s.agent === true)
 }
 
 /**
@@ -1560,13 +1611,15 @@ async function draw($, e) {
 
   // One column wide enough for the longest name: a TaskID is longer than `p12`.
   const nameWidth = fleet.reduce((n, row) => Math.max(n, tag(row).length), 4)
-  let waiting = 0
+  let proposals = 0
+  let stopped = 0
   for (const row of fleet) {
     // A row with no timestamp at all is QUIET too. "I cannot tell when this last
     // reported" is not evidence that it is healthy, and on a deck built to spot
     // sessions that went quiet, the unknown case must fall on the safe side.
     const view = shown(row, now)
-    if (view.needs) waiting += 1
+    if (view.needs === 'proposal') proposals += 1
+    else if (view.needs === 'waiting') stopped += 1
     children.push(Box({
       flexDirection: 'row',
       columnGap: 2,
@@ -1592,11 +1645,20 @@ async function draw($, e) {
     }
   }
 
-  if (waiting > 0) {
+  // One hint per kind of wait. "go" answers a proposal; a session that stopped without one has
+  // already had its go-ahead, or never asked for one, so telling the person to say "go" there
+  // sends them to give an answer nobody is waiting for.
+  if (proposals + stopped > 0) {
     children.push(Text({ children: [' '] }))
-    children.push(Text({ color: 'magenta', children: [waiting + ' waiting for you'] }))
-    children.push(Text({ dimColor: true,
-      children: ['Answer in that session\'s own window: "go" to implement, "no" to close it.'] }))
+    children.push(Text({ color: 'magenta', children: [(proposals + stopped) + ' waiting for you'] }))
+    if (proposals > 0) {
+      children.push(Text({ dimColor: true,
+        children: ['PROPOSAL: answer in that session\'s own window, "go" to implement, "no" to close it.'] }))
+    }
+    if (stopped > 0) {
+      children.push(Text({ dimColor: true,
+        children: ['WAITING: it stopped without a proposal. Open that session\'s own window to see why it stopped.'] }))
+    }
   }
 
   if (leaseLines.length > 0) {
@@ -2141,6 +2203,10 @@ export function register(on) {
       // it. 15s is well under the pane's own redraw budget and far above the cost of a
       // single $.store.set.
       $.clock.every(15000, async () => {
+        // A backgrounded agent that ends while nothing re-invokes the session fires no hook
+        // here, so the heartbeat is what notices it. Only from `background`: a turn.start
+        // moves the row to `working`, so this never overrides a turn that has begun.
+        if (gated() && phaseState === 'background') await settleGated($)
         await publish($)
       })
       await publish($)
@@ -2313,11 +2379,9 @@ export function register(on) {
       // deck tell "done, act on me" from "between turns".
       if (gated()) {
         // Its main loop stopped, so it is waiting on a person -- that is the whole meaning
-        // of a gated member, and the reason no model has to remember to say so. Stamped
-        // only on the way IN, so "waiting 12m" counts from when it began.
-        const rest = gatedRest()
-        if (phaseState !== rest) waitingSince = rest === 'closed' ? null : await $.clock.now()
-        phaseState = rest
+        // of a gated member, and the reason no model has to remember to say so -- unless an
+        // agent of its own is still running, which settleGated reads as `background`.
+        await settleGated($)
       } else if (phaseState === 'finalizing') phaseState = 'finished'
       else if (phaseState !== 'finished') phaseState = 'idle'
       await publish($)
