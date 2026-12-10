@@ -387,3 +387,226 @@ test('launching a gated member starts the launcher\'s deck, in a repo that never
 
   expect(told).toEqual(['P2-CC-A003 has a proposal waiting for your go'])
 })
+
+// ----------------------------------------------------- waiting on its own work, not on a person
+
+/** One agent of the session as `$.agent.list()` names it. */
+function agent(status: string) {
+  return { id: 'a-' + status, description: 'Ship ' + ID + ' to staging', type: 'general-purpose', status }
+}
+
+/** A subagent's foreground shell, as `watch` publishes it. */
+function subagentShell(startedAt: number) {
+  return { command: 'for i in $(seq 1 18); do glab api projects/:id/jobs/18643; sleep 10; done', startedAt, agent: true }
+}
+
+test('a gated member whose turn ends on its own background agent is BACKGROUND, not waiting', async ($, on) => {
+  asMember(on)
+  mock.clock(on)
+  const saved = storeSpy(on)
+  let agents: any[] = [agent('running')]
+  on('agent.list', () => ({ value: agents }))
+  const row = () => saved.get(ROW) as any
+
+  await $.session.start(START)
+  // The go-ahead came, and the session backgrounded an Agent call and ended its turn to wait
+  // for it. Claude Code will wake it; nobody has to.
+  await turn($, async () => { await $.tool.call({ tool: 'Bash', command: GATE + 'implementing' }) })
+  expect(row().status).toBe('background')
+  expect(row().waitingSince).toBe(null)
+
+  // Every live status counts; an idle teammate and an ended agent do not.
+  agents = [agent('pending')]
+  await turn($)
+  expect(row().status).toBe('background')
+  agents = [agent('waiting')]
+  await turn($)
+  expect(row().status).toBe('background')
+  agents = [agent('idle'), agent('completed'), agent('failed'), agent('killed')]
+  await turn($)
+  expect(row().status).toBe('waiting')
+  expect(row().waitingSince).toBe(0)
+})
+
+test('a BACKGROUND member settles on the heartbeat once its last agent ends, stamped then', async ($, on) => {
+  asMember(on)
+  const clock = mock.clock(on)
+  const saved = storeSpy(on)
+  let agents: any[] = [agent('running')]
+  on('agent.list', () => ({ value: agents }))
+  const row = () => saved.get(ROW) as any
+
+  await $.session.start(START)
+  await turn($)
+  expect(row().status).toBe('background')
+
+  // Still running: a heartbeat changes nothing.
+  await clock.advance(15000)
+  expect(row().status).toBe('background')
+  expect(row().waitingSince).toBe(null)
+
+  // It ended and nothing woke the session: now it is waiting, counted from now.
+  agents = [agent('completed')]
+  await clock.advance(15000)
+  expect(row().status).toBe('waiting')
+  expect(row().waitingSince).toBe(30000)
+})
+
+test('a BACKGROUND member with a proposal posted settles to PROPOSAL, and a new turn wins', async ($, on) => {
+  asMember(on)
+  const clock = mock.clock(on)
+  const saved = storeSpy(on)
+  let agents: any[] = [agent('running')]
+  on('agent.list', () => ({ value: agents }))
+  const row = () => saved.get(ROW) as any
+
+  await $.session.start(START)
+  await turn($, async () => { await $.tool.call({ tool: 'Bash', command: GATE + 'proposal' }) })
+  expect(row().status).toBe('background')
+  agents = []
+  await clock.advance(15000)
+  expect(row().status).toBe('proposal')
+  expect(row().waitingSince).toBe(15000)
+
+  // Background again, then a turn starts before the agent ends: the heartbeat must not
+  // override the turn that is running.
+  agents = [agent('running')]
+  await turn($)
+  expect(row().status).toBe('background')
+  await $.turn.start({ turnId: 'next' })
+  agents = []
+  await clock.advance(15000)
+  expect(row().status).toBe('working')
+})
+
+test('a member that cannot list its agents reads exactly as it did before BACKGROUND existed', async ($, on) => {
+  asMember(on)
+  mock.clock(on)
+  const saved = storeSpy(on)
+  on('agent.list', () => { throw new Error('agent.list is unavailable') })
+  const row = () => saved.get(ROW) as any
+
+  await $.session.start(START)
+  await turn($)
+  expect(row().status).toBe('waiting')
+  expect(row().waitingSince).toBe(0)
+  await turn($, async () => { await $.tool.call({ tool: 'Bash', command: GATE + 'proposal' }) })
+  expect(row().status).toBe('proposal')
+  await turn($, async () => { await $.tool.call({ tool: 'Bash', command: GATE + 'closed' }) })
+  expect(row().status).toBe('closed')
+  expect(row().waitingSince).toBe(null)
+})
+
+test('a closed member and a phase never read BACKGROUND, whatever is still running', async ($, on) => {
+  asMember(on)
+  mock.clock(on)
+  const saved = storeSpy(on)
+  on('agent.list', () => ({ value: [agent('running')] }))
+
+  await $.session.start(START)
+  await turn($, async () => { await $.tool.call({ tool: 'Bash', command: GATE + 'closed' }) })
+  expect((saved.get(ROW) as any).status).toBe('closed')
+})
+
+test('a phase with a live agent still reads idle at the end of its turn', async ($, on) => {
+  mock.env(on, { SWARM_SLUG: 'write-gate', SWARM_PHASE: '2', SWARM_COORDINATOR: 'impl-write-gate' })
+  on('session.id', () => ({ value: 'phase-2' }))
+  world(on)
+  mock.clock(on)
+  const saved = storeSpy(on)
+  on('agent.list', () => ({ value: [agent('running')] }))
+
+  await $.session.start(START)
+  await turn($)
+  expect((saved.get('swarm/write-gate/phase/2') as any).status).toBe('idle')
+})
+
+test('the launcher draws a BACKGROUND member as such, and is asked for nothing', async ($, on) => {
+  const { told } = asLauncher(on)
+  const clock = mock.clock(on)
+  const saved = storeSpy(on, {
+    'swarm-launcher/launcher': { slug: SET, at: 0 },
+    [ROW]: member(),
+  })
+
+  await $.session.start(START)
+  for (const at of [15000, 30000, 45000]) {
+    saved.set(ROW, member({ status: 'background', gate: 'implementing', updatedAt: at }))
+    await clock.advance(15000)
+  }
+  // Three refreshes of the same state: a `waiting` row would have been announced by now.
+  expect(told).toEqual([])
+
+  await $.command.run({ command: 'fleet', args: '' })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /BACKGROUND/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /WAITING/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /waiting for you/ })).toBeUndefined()
+  await ui.unmount()
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: /waiting for/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a row still reading WAITING or PROPOSAL while a subagent\'s shell runs is drawn BACKGROUND', async ($, on) => {
+  const { told } = asLauncher(on)
+  const clock = mock.clock(on)
+  const saved = storeSpy(on, {
+    'swarm-launcher/launcher': { slug: SET, at: 0 },
+    [ROW]: member(),
+  })
+
+  await $.session.start(START)
+  // What a member on the mod before BACKGROUND publishes: `waiting`, with its subagent's
+  // deploy poll in `shells`.
+  for (const at of [15000, 30000, 45000]) {
+    saved.set(ROW, member({ status: 'waiting', gate: 'implementing', waitingSince: 15000, updatedAt: at,
+                            shells: [subagentShell(15000)] }))
+    await clock.advance(15000)
+  }
+  expect(told).toEqual([])
+  await $.command.run({ command: 'fleet', args: '' })
+  let ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /BACKGROUND/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /waiting for you/ })).toBeUndefined()
+  await ui.unmount()
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: /waiting for/ })).toBeUndefined()
+  await band.unmount()
+
+  saved.set(ROW, member({ status: 'proposal', gate: 'proposal', waitingSince: 45000, updatedAt: 45000,
+                          shells: [subagentShell(30000)] }))
+  await $.command.run({ command: 'fleet', args: '' })
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /BACKGROUND/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /PROPOSAL/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a member that stopped without a proposal is not answered with "go"', async ($, on) => {
+  asLauncher(on)
+  mock.clock(on)
+  const saved = storeSpy(on, {
+    'swarm-launcher/launcher': { slug: SET, at: 0 },
+    [ROW]: member({ status: 'waiting', gate: 'implementing', waitingSince: 0 }),
+  })
+
+  await $.session.start(START)
+  await $.command.run({ command: 'fleet', args: '' })
+  let ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: '1 waiting for you' })).toBeDefined()
+  // It already had its go-ahead: "go" is an answer nobody is waiting for.
+  expect(await ui.find({ type: 'Text', text: /"go" to implement/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Open that session's own window to see why it stopped/ })).toBeDefined()
+  await ui.unmount()
+
+  // Beside a proposal, each wait gets its own hint.
+  saved.set('swarm/' + SET + '/phase/P2-CC-A002',
+    member({ phase: 'P2-CC-A002', session: 'other', pane: '%48', status: 'proposal', gate: 'proposal', waitingSince: 0 }))
+  await $.command.run({ command: 'fleet', args: '' })
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: '2 waiting for you' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /"go" to implement, "no" to close it/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /see why it stopped/ })).toBeDefined()
+  await ui.unmount()
+})
