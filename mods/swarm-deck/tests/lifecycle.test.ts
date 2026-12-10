@@ -59,14 +59,14 @@ function row(over: Record<string, unknown> = {}) {
 
 test('a session that said goodbye is never quiet, however long ago it said it', async ($, on) => {
   asPhase(on)
-  const clock = mock.clock(on)
+  // The clock STARTS three hours past the row's last word (past ABANDONED_MS, two hours),
+  // instead of advancing there. Advancing fires every 15 s heartbeat on the way -- 720 of them
+  // for three hours -- and that alone ran this test into its 5 s limit on a busy machine. The
+  // heartbeats are not what is tested: only the row's age is.
+  mock.clock(on, { now: 3 * HOUR })
   storeSpy(on, { 'swarm/write-gate/phase/3': row({ status: 'done' }) })
 
   await $.session.start(START)
-  // Three hours, not six: past ABANDONED_MS (two hours), which is all "however long ago" has
-  // to mean here. Every simulated hour is 240 heartbeats, and six of them ran this test into
-  // its own 5 s limit about one run in five on a busy machine.
-  await clock.advance(3 * HOUR)
   const ui = await $.ui.mount(PANE)
 
   // THE FIX. Every row of a finished set used to read QUIET in yellow forever, because
@@ -82,12 +82,12 @@ test('a session that said goodbye is never quiet, however long ago it said it', 
 
 test('an old silent row is history, not an emergency', async ($, on) => {
   asPhase(on)
-  const clock = mock.clock(on)
+  // Started, not advanced, three hours on: see the first test for why.
+  mock.clock(on, { now: 3 * HOUR })
   // Died mid-run and never said goodbye -- but hours ago.
   storeSpy(on, { 'swarm/write-gate/phase/3': row() })
 
   await $.session.start(START)
-  await clock.advance(3 * HOUR)
   const ui = await $.ui.mount(PANE)
 
   // Nobody is going to rescue a run that ended this morning, and a yellow row that can
@@ -137,11 +137,11 @@ test('the endgame and the boot are distinguishable, which they were not before',
 
 test('a report that reached nobody stops nagging once the run is over', async ($, on) => {
   asPhase(on)
-  const clock = mock.clock(on)
+  // Started, not advanced, four hours on: see the first test for why.
+  mock.clock(on, { now: 4 * HOUR })
   storeSpy(on, { 'swarm/write-gate/phase/3': row({ status: 'done', undelivered: 2 }) })
 
   await $.session.start(START)
-  await clock.advance(4 * HOUR)
   const band = await $.ui.mount(BAND)
 
   // It mattered that night. It is not an action item a week later, and a band that
