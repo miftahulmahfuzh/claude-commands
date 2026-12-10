@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **swarm-deck `go` reopens a closed session**: when a deck row's tmux pane is gone, `go` opens
+  a new window and runs `claude --resume <session id>` there (in its directory, else the main
+  checkout, with its `SWARM_*` identity and its launch permission mode), then switches to it.
+  It never resumes a session Claude Code's registry says still runs -- it goes to that pane, or
+  refuses outside tmux. Rows now publish `cwd`, `root` and `mode`; a resumed gated member keeps
+  its gate. A closed or finished brainstorm row keeps its `go` button
+
 ## [4.3.0] - 2026-11-12
 
 One owner per rule. An audit of the swarm workflow found the same rule copied into two to six

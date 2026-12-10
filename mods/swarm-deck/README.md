@@ -166,6 +166,20 @@ through the tab bar.* Every row whose session is still alive and reported a tmux
 only thing handed to tmux, and only when it looks like one; where a surface has no `Button`
 the row draws without it.
 
+**Bring it back.** *You closed a brainstorm's window, and `go` answered "can't find pane".*
+When the pane is gone, `go` reopens the session: a new tmux window, in the tmux session the
+deck runs in, named `brainstorm-<id>` (`<set>-p<n>` for a phase), running
+`claude --resume <session id>` with the row's own `SWARM_*` identity, so its guards arm and
+it writes the same row. It never resumes twice: if Claude Code's registry
+(`~/.claude/sessions/<pid>.json`) says the session still runs, `go` switches to that pane, or
+refuses when it runs outside tmux; a registry it cannot read also refuses. The window opens
+in the directory the session started in, else the repository's main checkout (a closed card
+deletes its worktree), else `$HOME`. `--resume` does not restore the permission mode, so each
+row publishes the mode it was launched with (read from its own command line) and `go` passes
+it back. A closed or finished gated member keeps its button; a finished phase does not. Only
+a session uuid, a pane id, a tmux session id and pattern-checked words and paths are ever
+handed to tmux or claude, never a shell.
+
 **The decision log.** *You wake up to six commits and no idea what was decided without
 you.* The "Decided without asking" review used to be reconstructed at the end of a run, so
 a coordinator that died took it with it. Each fork is now written down as it is settled,

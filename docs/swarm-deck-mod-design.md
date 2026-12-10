@@ -418,6 +418,42 @@ coordinator is driven by state it can read, not by messages or people.
 
 Tests: `tests/slice6.test.ts`.
 
+## `go` brings a closed session back
+
+Added 2026-12-10. The owner closed a brainstorm's window and pressed `go`: *"Could not switch
+to P1-CC-A005: can't find pane: %1"*. Modelled on mcp-notes' `src/sessions/resume.ts`, which
+solved the same problem for its Projects page.
+
+- **The pane path is unchanged**: `switch-client -t <pane>`, one tmux call. Only when it fails
+  AND `list-panes -a` no longer lists the pane does `go` try to resume.
+- **Never twice.** Claude Code's own registry, `~/.claude/sessions/<pid>.json`, names each
+  running session's id, pid and tmux pane. A match whose `/proc/<pid>` exists means it runs:
+  `go` switches to its pane, or refuses when it has none. A registry the mod cannot list
+  refuses too -- "I could not tell" must not put two processes on one transcript. A window the
+  deck opened in the last 20 s is gone to directly, before the reopened session's row catches
+  up. (Pid reuse behind a leftover registry file can make a dead session look live; the error
+  is a refusal, the safe direction.)
+- **What the row publishes** (`whoami`): `cwd` (where it started), `root`
+  (`$.session.repo().root`, the main checkout even from a worktree) and `mode`. No mods API
+  answers the session's permission mode, so `ownMode` reads `/proc/<CLAUDE_PID>/cmdline`
+  (`$.process.hookEnv()` gives the pid) -- Linux only, and a shift+tab change is not seen.
+  MEASURED on 2.1.332: `claude --resume` without `--permission-mode` came back in the settings
+  default (auto), not the bypassPermissions it was launched in; with the flag it is restored.
+- **Where.** The deck's own tmux session (`display-message -t $TMUX_PANE '#{session_id}'`),
+  else the most recently attached one. Directory: `cwd`, else `root`, else `$HOME`.
+- **Identity.** The new window runs `env -u <markers> SWARM_SLUG=… SWARM_PHASE=… [SWARM_KIND,
+  SWARM_COORDINATOR, CC_PARENT_SESSION] claude --resume <id> [--permission-mode <mode>]`, so the
+  reopened session arms the same guards and owns the same row. A resumed session has the same
+  id, so at `session.start` a gated member takes back the `gate` its old row recorded: a
+  won't-fix reopened from the deck reads `closed`, not `waiting`.
+- **Validation.** tmux expands formats in `-c` and `-n`, so `#` must never reach them. Paths
+  match `^/[A-Za-z0-9._@+/-]*$` without `..`; ids are uuids; slugs and names match
+  swarm.py's slug alphabet; the mode is one of the six. A value that fails is left out (its
+  fallback is used), never passed on. argv form throughout, no shell.
+- **Not reached by tests**: `claude plugin test` cannot run tmux or claude, so the real path
+  was driven live (a throwaway member, its window killed and worktree removed, `goTo` run
+  against real tmux, registry and /proc). Tests: `tests/resume.test.ts`.
+
 ## Distribution
 
 Unpublished. It encodes the precedence ladder, the ledger format and the swarm's invariants —

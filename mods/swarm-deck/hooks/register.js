@@ -39,6 +39,16 @@ let headless = false
  *   parent      the id of the session that launched it (CC_PARENT_SESSION), which is how
  *               that session's deck finds the set with no ledger to read
  *   pane        this session's tmux pane, so the deck can switch to it
+ *
+ * And what the deck needs to bring the session BACK once that pane is gone (see goTo):
+ *
+ *   cwd         the directory it started in -- a brainstorm's worktree, which closing the
+ *               card deletes, so it is only ever the first choice
+ *   root        the repository's main checkout, the fallback when cwd is gone
+ *   mode        the --permission-mode it was started with. `claude --resume` does NOT
+ *               restore it (MEASURED 2026-12-10, 2.1.332: a session launched in
+ *               bypassPermissions came back in the settings default, auto), so the deck
+ *               has to pass it again or the session it reopens stops at its first prompt
  */
 const GATED = 'brainstorm'
 const GATES = ['proposal', 'implementing', 'closed']
@@ -46,6 +56,9 @@ let gate = null
 let waitingSince = null
 let parent = null
 let pane = null
+let cwd = null
+let root = null
+let mode = null
 
 /** Three missed heartbeats: a row this old has no live writer behind it. */
 const CLAIM_MS = 45000
@@ -144,6 +157,9 @@ function whoami() {
     coordinator: swarm.coordinator || null,
     parent: parent,
     pane: pane,
+    cwd: cwd,
+    root: root,
+    mode: mode,
   }
 }
 
@@ -1007,6 +1023,259 @@ function isPaneId(text) {
   return typeof text === 'string' && /^%\d+$/.test(text)
 }
 
+// ------------------------------------------------- go: switch to a row, or bring it back
+//
+// Modelled on mcp-notes' src/sessions/resume.ts (resumeNode), which solved the same problem
+// for the Projects page. Everything below is handed to tmux or claude as one argv word, never
+// through a shell, and only after it passes one of these patterns. tmux expands formats in
+// `-c` and `-n`, so a `#` must never reach either: `#(cmd)` would run cmd.
+
+/** A Claude Code session id: what `claude --resume` takes. */
+function isSessionId(text) {
+  return typeof text === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)
+}
+
+/** An absolute path with no `#`, no spaces, no `..`, nothing a shell or tmux would read. */
+function isPath(text) {
+  return typeof text === 'string' && /^\/[A-Za-z0-9._@+\/-]*$/.test(text) &&
+    !text.split('/').includes('..')
+}
+
+/** A set's slug, a member's id or a coordinator's name, as swarm.py slugifies them. */
+function isWord(text) {
+  return typeof text === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(text)
+}
+
+const MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto']
+
+/**
+ * The permission mode a command line starts claude in, or null when it names none (the
+ * session then runs in the settings default). Pure, so the parsing is tested offline.
+ */
+function modeFromArgv(argv) {
+  if (!Array.isArray(argv)) return null
+  let found = null
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    if (a === '--dangerously-skip-permissions') found = 'bypassPermissions'
+    else if (a === '--permission-mode' && i + 1 < argv.length) found = argv[i + 1]
+    else if (typeof a === 'string' && a.startsWith('--permission-mode=')) found = a.slice(18)
+  }
+  return MODES.includes(found) ? found : null
+}
+
+/**
+ * The mode this session was launched with, from its own command line. No mods API answers
+ * the session's permission mode; /proc/<CLAUDE_PID>/cmdline does, on Linux. A mode changed
+ * later with shift+tab is not seen -- what is kept is what `swarm.py launch` chose, which
+ * for an unattended session is the one that matters. Null on any failure.
+ */
+async function ownMode($) {
+  try {
+    const env = await $.process.hookEnv()
+    const pid = env && env.CLAUDE_PID
+    if (typeof pid !== 'string' || !/^\d+$/.test(pid)) return null
+    const text = await $.fs.read('/proc/' + pid + '/cmdline')
+    return typeof text === 'string' ? modeFromArgv(text.split('\0')) : null
+  } catch (err) {
+    return null
+  }
+}
+
+/** Markers a resumed claude must not inherit from the deck's own session. */
+const SCRUBBED = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_CODE_ENTRYPOINT', 'CC_PARENT_SESSION',
+  'SWARM_SLUG', 'SWARM_PHASE', 'SWARM_COORDINATOR', 'SWARM_KIND']
+
+/** How long a window the deck just opened counts as the session's, before its row says so. */
+const OPENED_MS = 20000
+
+/** session id -> { at, pane }: windows this deck opened, so a second press never resumes twice. */
+const opened = {}
+
+/** tmux window name for a reopened row: `brainstorm-<id>` for a gated member, `<set>-p<n>` for a phase. */
+function windowName(row) {
+  const base = row.kind === GATED ? GATED + '-' + row.phase : row.slug + '-p' + row.phase
+  return String(base).replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 40)
+}
+
+/**
+ * The argv that reopens a row: a new tmux window in `target` running
+ * `env -u <markers> <identity> claude --resume <id> [--permission-mode <mode>]`.
+ * Pure. The identity is the row's own, so the reopened session arms the same guards and
+ * writes the same row; any value that fails its pattern is left out, never passed on.
+ */
+function resumeArgv(row, target, dir) {
+  const ident = []
+  if (isWord(row.slug) && isWord(String(row.phase))) {
+    ident.push('SWARM_SLUG=' + row.slug, 'SWARM_PHASE=' + row.phase)
+    if (row.kind === GATED) ident.push('SWARM_KIND=' + GATED)
+    if (isWord(row.coordinator)) ident.push('SWARM_COORDINATOR=' + row.coordinator)
+    if (isSessionId(row.parent)) ident.push('CC_PARENT_SESSION=' + row.parent)
+  }
+  return ['tmux', 'new-window', '-t', target + ':', '-c', dir, '-n', windowName(row),
+    '-P', '-F', '#{pane_id}', 'env']
+    .concat(...SCRUBBED.map(v => ['-u', v]))
+    .concat(ident)
+    .concat(['claude', '--resume', row.session])
+    .concat(MODES.includes(row.mode) ? ['--permission-mode', row.mode] : [])
+}
+
+/** `<session>:@<window>.%<pane>`, the registry's tmux field, -> the pane id, or null. */
+function registryPane(value) {
+  const m = /:@\d+\.(%\d+)$/.exec(typeof value === 'string' ? value.trim() : '')
+  return m ? m[1] : null
+}
+
+async function tmuxRun($, argv) {
+  return $.process.run(['tmux'].concat(argv), { timeoutMs: 5000 })
+}
+
+/** True when tmux lists the pane. A tmux that cannot answer says no. */
+async function paneAlive($, id) {
+  try {
+    const ran = await tmuxRun($, ['list-panes', '-a', '-F', '#{pane_id}'])
+    return ran.exitCode === 0 && String(ran.stdout).split('\n').some(l => l.trim() === id)
+  } catch (err) {
+    return false
+  }
+}
+
+async function isDir($, p) {
+  try {
+    return (await $.fs.stat(p)).kind === 'dir'
+  } catch (err) {
+    return false
+  }
+}
+
+/**
+ * Whether the session runs anywhere on this machine right now, from Claude Code's own
+ * registry: one `~/.claude/sessions/<pid>.json` per running session, naming its id, pid
+ * and tmux pane. { pid, pane } when it runs, null when it does not.
+ *
+ * Throws when the registry cannot be read: "I could not tell" must stop a resume, because
+ * resuming a session that is still running elsewhere puts two processes on one transcript.
+ */
+async function liveSession($, sid, home) {
+  const dir = home + '/.claude/sessions'
+  const entries = await $.fs.list(dir)
+  for (const entry of entries) {
+    if (!entry || entry.kind !== 'file' || !/^\d+\.json$/.test(entry.name)) continue
+    let data = null
+    try {
+      data = JSON.parse(await $.fs.read(dir + '/' + entry.name))
+    } catch (err) {
+      continue
+    }
+    if (!data || data.sessionId !== sid) continue
+    const pid = String(data.pid)
+    if (!/^\d+$/.test(pid)) continue
+    // A file whose process is gone is a leftover, not a live session.
+    if (!(await isDir($, '/proc/' + pid))) continue
+    return { pid: pid, pane: registryPane(data.tmux) }
+  }
+  return null
+}
+
+/**
+ * The tmux session to open the window in: the deck's own when it runs in tmux, so the
+ * window appears where the person pressed `go`; else the most recently attached one.
+ * A session id (`$3`), never a name -- a name can hold anything.
+ */
+async function tmuxTarget($) {
+  try {
+    const own = await $.env.get('TMUX_PANE')
+    if (isPaneId(own)) {
+      const ran = await tmuxRun($, ['display-message', '-p', '-t', own, '#{session_id}'])
+      const id = String(ran.stdout || '').trim()
+      if (ran.exitCode === 0 && /^\$\d+$/.test(id)) return id
+    }
+  } catch (err) {
+    // Fall through to the most recently attached session.
+  }
+  try {
+    const ran = await tmuxRun($, ['list-sessions', '-F', '#{session_last_attached} #{session_id}'])
+    let best = null
+    for (const line of String(ran.stdout || '').split('\n')) {
+      const m = /^(\d*) (\$\d+)$/.exec(line.trim())
+      if (!m) continue
+      const at = Number(m[1] || 0)
+      if (best === null || at > best.at) best = { at: at, id: m[2] }
+    }
+    return ran.exitCode === 0 && best ? best.id : null
+  } catch (err) {
+    return null
+  }
+}
+
+async function switchTo($, target, name) {
+  const ran = await tmuxRun($, ['switch-client', '-t', target])
+  return ran.exitCode === 0 ? 'Switched to ' + name
+    : 'Could not switch to ' + name + ': ' + String(ran.stderr || 'tmux failed').trim().split('\n')[0]
+}
+
+/**
+ * What `go` does, as the toast that reports it.
+ *
+ * The pane is still there: switch to it, exactly as before -- one tmux call. Its pane is
+ * gone: if the session still runs somewhere (resumed by hand, or by an earlier press), go
+ * THERE; never start it a second time. Only a session that runs nowhere is reopened, in a
+ * new window, in the directory it started in or, when a closed card took its worktree with
+ * it, the repository's main checkout.
+ */
+async function goTo($, row) {
+  const name = tag(row)
+  if (isPaneId(row.pane)) {
+    const first = await switchTo($, row.pane, name)
+    // A failure with the pane still listed is some other trouble; say it as it was said.
+    if (first.startsWith('Switched') || (await paneAlive($, row.pane))) return first
+  }
+  if (!isSessionId(row.session)) {
+    return 'Could not switch to ' + name + ': its window is closed and its row names no session to resume'
+  }
+  const home = await $.env.get('HOME')
+  if (!isPath(home)) return 'Could not resume ' + name + ': HOME is not a usable path'
+  let live = null
+  try {
+    live = await liveSession($, row.session, home)
+  } catch (err) {
+    return 'Could not resume ' + name + ': cannot read ~/.claude/sessions to tell whether it still runs'
+  }
+  if (live) {
+    if (live.pane && (await paneAlive($, live.pane))) return switchTo($, live.pane, name)
+    return name + ' still runs (pid ' + live.pid + ') outside tmux -- not resuming it a second time'
+  }
+  const now = await $.clock.now()
+  const recent = opened[row.session]
+  if (recent && now - recent.at < OPENED_MS && (await paneAlive($, recent.pane))) {
+    return switchTo($, recent.pane, name)
+  }
+  const target = await tmuxTarget($)
+  if (!target) return 'Could not resume ' + name + ': no tmux session to open a window in'
+  let dir = home
+  for (const candidate of [row.cwd, row.root]) {
+    if (isPath(candidate) && (await isDir($, candidate))) { dir = candidate; break }
+  }
+  const ran = await $.process.run(resumeArgv(row, target, dir), { timeoutMs: 5000 })
+  if (ran.exitCode !== 0) {
+    return 'Could not resume ' + name + ': ' + String(ran.stderr || 'tmux failed').trim().split('\n')[0]
+  }
+  const made = String(ran.stdout || '').trim()
+  if (isPaneId(made)) {
+    opened[row.session] = { at: now, pane: made }
+    try {
+      await tmuxRun($, ['switch-client', '-t', made])
+    } catch (err) {
+      // The window is open either way.
+    }
+  }
+  const moved = dir !== row.cwd ? ' in ' + dir + (isPath(row.cwd) ? ' (' + row.cwd + ' is gone)' : '') : ''
+  const how = MODES.includes(row.mode) ? row.mode : 'the settings default mode'
+  return 'Resumed ' + name + ' in a new window' + moved + ', ' + how
+}
+
 /**
  * The gated members waiting on a person that this session should hear about, once each.
  * Pure, and seeded like `milestones`: whatever already waits when the deck first reads the
@@ -1712,24 +1981,26 @@ function tag(row) {
 }
 
 /**
- * The control that switches tmux to a row's session, as a one-element list (or none).
+ * The control that takes tmux to a row's session, as a one-element list (or none).
  *
- * Only for a session that is still there and told us its pane, and only where the surface
- * has a Button: the deck must still draw where it does not. The pane id is the only thing
- * handed to tmux, and only when it looks like one.
+ * Only where the surface has a Button: the deck must still draw where it does not. A row
+ * needs a pane to switch to or a session id to resume (goTo says which happens). A row
+ * that is done, stale or QUIET has no button, as before -- except a gated member that can
+ * be resumed: it is a conversation a person comes back to, and a brainstorm whose window
+ * was closed is exactly the one `go` has to reopen.
  */
 function jump($, el, row, view) {
-  if (typeof el.Button !== 'function' || !isPaneId(row.pane)) return []
-  if (view.label === 'done' || view.label === 'stale' || view.label === 'QUIET') return []
+  if (typeof el.Button !== 'function') return []
+  if (!isPaneId(row.pane) && !isSessionId(row.session)) return []
+  const ended = view.label === 'done' || view.label === 'stale' || view.label === 'QUIET'
+  if (ended && !(row.kind === GATED && isSessionId(row.session))) return []
   const name = tag(row)
   return [el.Button({
     key: 'go:' + row.phase,
     plain: true,
     onPress: async () => {
       try {
-        const ran = await $.process.run(['tmux', 'switch-client', '-t', row.pane], { timeoutMs: 5000 })
-        await $.ui.toast(ran.exitCode === 0 ? 'Switched to ' + name
-          : 'Could not switch to ' + name + ': ' + String(ran.stderr || 'tmux failed').trim().split('\n')[0])
+        await $.ui.toast(await goTo($, row))
       } catch (err) {
         try {
           await $.ui.toast('Could not switch to ' + name + ': tmux did not run')
@@ -2189,6 +2460,28 @@ export function register(on) {
         pane = isPaneId(tmuxPane) ? tmuxPane : null
       } catch (err) {
         // No parent and no pane: the row still reports, it just cannot be jumped to.
+      }
+      // Where and how to reopen this session if its window is closed. Each one is only a
+      // hint the deck validates again before using it, so a failure here costs a resume
+      // its convenience, never the session its guards.
+      cwd = isPath(e.cwd) ? e.cwd : null
+      try {
+        const repo = await $.session.repo()
+        root = repo && isPath(repo.root) ? repo.root : null
+      } catch (err) {
+        // No repo: a missing cwd falls back to $HOME.
+      }
+      mode = await ownMode($)
+      // A resumed session is the SAME session (same id) with a fresh module: without this
+      // a brainstorm closed as won't-fix and reopened from the deck would forget it said so
+      // and read `waiting` -- a notification about work that is over.
+      if (kind === GATED) {
+        try {
+          const old = await $.store.get(rowKey())
+          if (old && me && old.session === me && GATES.includes(old.gate)) gate = old.gate
+        } catch (err) {
+          // It starts over, as a new one would.
+        }
       }
       // Tell the launcher which set to watch (see launched). Not from a headless child that
       // merely inherited this identity, for the reason ownsRow gives.
