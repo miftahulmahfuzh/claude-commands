@@ -779,6 +779,11 @@ async function shellFailClosed($, e, next) {
  *
  * Only asks are touched. A settings deny rule, or an organization's ceiling, still stands,
  * and a session outside a swarm is untouched.
+ *
+ * Claude Code's built-in sec-default mod refuses every allow returned here unless
+ * ~/.claude/settings.json sets pluginConfigs["cc-plugin-sec-default@builtin"].options
+ * .allowModsToOverrideDenyRules = true. MEASURED 2026-12-17 on traffic-split-mechanism:
+ * without it phase 1 stalled twice on a pusher dialog. `swarm.py doctor` checks it.
  */
 let roots = []
 let approvals = []

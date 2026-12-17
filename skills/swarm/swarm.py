@@ -1738,6 +1738,22 @@ def mod_dirs(home=None, environ=None):
     return [d for d in re.split(r"[:,]", raw) if d.strip()]
 
 
+SEC_DEFAULT_OPTIONS = ("pluginConfigs", "cc-plugin-sec-default@builtin", "options")
+
+
+def mods_may_lift_asks(home=None):
+    """Whether Claude Code lets a mod's `tool.check` allow lift a permission prompt.
+
+    The built-in sec-default mod refuses it unless the user settings set
+    pluginConfigs["cc-plugin-sec-default@builtin"].options.allowModsToOverrideDenyRules
+    to true -- the same path the engine reads. Without it swarm-deck's guard 3 is inert.
+    """
+    node = load(Path(home or Path.home()) / ".claude" / "settings.json")
+    for key in SEC_DEFAULT_OPTIONS:
+        node = node.get(key) if isinstance(node, dict) else None
+    return isinstance(node, dict) and node.get("allowModsToOverrideDenyRules") is True
+
+
 def shell_noise(stderr):
     """The lines a Claude Code shell printed on a bare `cd` that it should not have."""
     return [line for line in stderr.splitlines()
@@ -1872,6 +1888,19 @@ def cmd_doctor(args):
                                 "goes `finished`, and nothing wakes the coordinator but the watch",
                          "fix": 'add "CLAUDE_CODE_PLUGIN_DIRS": "<claude-commands>/mods/swarm-deck" '
                                 "to env in ~/.claude/settings.json"})
+
+    if mods_may_lift_asks():
+        ok.append("swarm-deck may answer permission dialogs (allowModsToOverrideDenyRules)")
+    else:
+        problems.append({"check": "lift",
+                         "detail": "Claude Code's built-in sec-default mod holds every permission "
+                                   "prompt over installed mods, so swarm-deck's auto-answer is refused",
+                         "why": "MEASURED 2026-12-17 on traffic-split-mechanism: phase 1 stalled on "
+                                "a pusher dialog with the transcript line `swarm-deck tried to lift "
+                                "a permission prompt ... (allowModsToOverrideDenyRules)`",
+                         "fix": 'set "pluginConfigs": {"cc-plugin-sec-default@builtin": {"options": '
+                                '{"allowModsToOverrideDenyRules": true}}} in ~/.claude/settings.json '
+                                "(global: any installed mod may then lift an ask)"})
 
     for path, deny in deny_lists(repo):
         swarm, notes = blocked_tools(deny)
@@ -3375,7 +3404,11 @@ def selftest():
         eq("mod dir from settings env", mod_dirs(home_dir, environ={}), ["/x/mods/swarm-deck"])
         eq("env wins over settings", mod_dirs(home_dir, environ={"CLAUDE_CODE_PLUGIN_DIRS": "/a:/b"}),
            ["/a", "/b"])
-    dump = "cd () {\n\t_encode x\n}\n_encode () {\n\techo x\n}\nls () {\n\tcommand ls\n}"
+        eq("no sec-default option: mods may not lift asks", mods_may_lift_asks(home_dir), False)
+        (home_dir / ".claude" / "settings.json").write_text(json.dumps({"pluginConfigs": {
+            "cc-plugin-sec-default@builtin": {"options": {"allowModsToOverrideDenyRules": True}}}}))
+        eq("sec-default option set: mods may lift asks", mods_may_lift_asks(home_dir), True)
+    dump ="cd () {\n\t_encode x\n}\n_encode () {\n\techo x\n}\nls () {\n\tcommand ls\n}"
     eq("the snapshot keeps cd and ls and drops the _ helper",
        snapshot_functions(dump), "cd () {\n\t_encode x\n}\nls () {\n\tcommand ls\n}\n")
     eq("zle is not noise", shell_noise("(eval):1: can't change option: zle\n"), [])
