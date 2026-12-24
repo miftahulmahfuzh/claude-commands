@@ -738,6 +738,17 @@ def resolve_model(requested, force_model=False, path=None, now_ms=None):
     return requested, requested, None
 
 
+# A child gets a systemd scope of its own. tmux moves a new window's SHELL out of the scope the tmux
+# server is in, but the shell has started claude by then, and claude stays behind: measured on
+# 2026-12-24, 6 windows of 6 had their program in /init.scope beside the tmux server. That day the
+# kernel ended one process there for memory (a worker's test browser), systemd's OOMPolicy=stop then
+# ended the whole scope, and ten sessions were gone with tmux itself. OOMPolicy=continue: a process of
+# a child that is ended for memory does not take the child with it. No systemd user manager: as before.
+OWN_SCOPE = ("in_scope() { \"$@\"; }; "
+             "systemd-run --user --scope --quiet true 2>/dev/null && in_scope() { "
+             "systemd-run --user --scope --quiet --collect -p OOMPolicy=continue -- \"$@\"; }; ")
+
+
 def spawn_argv(name, cwd, prompt, permission_mode=None, model=None, keep_open=True,
                environ=None, slug=None, phase=None, coordinator=None, kind=None):
     inner = ["claude", "-n", name]
@@ -746,7 +757,7 @@ def spawn_argv(name, cwd, prompt, permission_mode=None, model=None, keep_open=Tr
     if model:
         inner += ["--model", model]
     inner.append(prompt)
-    command = " ".join(shlex.quote(a) for a in inner)
+    command = OWN_SCOPE + "in_scope " + " ".join(shlex.quote(a) for a in inner)
     if keep_open:
         # Without this the window closes the instant claude exits and the scrollback
         # -- which is the only record of a phase that failed -- goes with it.
@@ -3030,7 +3041,7 @@ def selftest():
        True)
     eq("every cap is a tmux -e pair", thread_cap_env({}).count("-e"), len(THREAD_CAPS))
     eq("the command stays last, after the env flags",
-       spawn_argv("n", "/tmp", "p", environ={})[-1].startswith("claude -n n"), True)
+       spawn_argv("n", "/tmp", "p", environ={})[-1].startswith(OWN_SCOPE + "in_scope claude -n n"), True)
 
     # A child learns which phase it is from its environment, because the swarm-deck
     # mod has to arm its no-ask guard before the first prompt -- see identity_env.
@@ -3079,7 +3090,7 @@ def selftest():
        f"{PARENT_SESSION_VAR}={sid}" in parented, True)
     eq("the parent id is a tmux -e pair",
        parented[parented.index(f"{PARENT_SESSION_VAR}={sid}") - 1], "-e")
-    eq("the command still stays last", parented[-1].startswith("claude -n n"), True)
+    eq("the command still stays last", parented[-1].startswith(OWN_SCOPE + "in_scope claude -n n"), True)
     eq("no session id, no parent pair",
        [a for a in spawn_argv("n", "/tmp", "p", environ={}) if "CC_PARENT" in a], [])
     eq("a blank session id is no session id",
