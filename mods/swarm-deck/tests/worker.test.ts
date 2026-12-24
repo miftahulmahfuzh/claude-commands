@@ -248,3 +248,41 @@ test('a worker that failed is said to have failed', async ($, on) => {
   await clock.advance(30000)
   expect(told).toEqual(['db-backup failed'])
 })
+
+// /resume and /clear change the session's id inside a running process, and no session.start
+// comes for it (measured on 2.1.358: only session.end, reason `resume`). MEASURED 2026-12-24:
+// after a crash a coordinator was started as a new `claude` and resumed its conversation there;
+// `/fleet` went on asking for the set of the first id and listed thirty old sets instead.
+test('a launcher that resumed its conversation in a running session finds its workers', async ($, on) => {
+  let id = 'fresh-start'
+  mock.env(on, {})
+  on('session.id', () => ({ value: id }))
+  world(on)
+  mock.clock(on)
+  storeSpy(on, { ['swarm-launcher/' + LAUNCHER]: { slug: SET, at: 0 }, [ROW]: worker() })
+
+  await $.session.start(START)
+  id = LAUNCHER
+  await $.command.run({ command: 'fleet', args: '' })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'set ' + SET })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a worker whose conversation changed keeps its row, under the id it has now', async ($, on) => {
+  let id = SID
+  mock.env(on, { SWARM_SLUG: SET, SWARM_PHASE: ID, SWARM_KIND: 'tokenmax', CC_PARENT_SESSION: LAUNCHER, TMUX_PANE: '%1' })
+  on('session.id', () => ({ value: id }))
+  world(on)
+  mock.clock(on)
+  const saved = storeSpy(on)
+
+  await $.session.start(START)
+  await turn($)
+  expect((saved.get(ROW) as any).session).toBe(SID)
+  id = '9f3c2c2a-1b80-4dce-95df-d40cde7c9283'
+  await $.turn.start({ turnId: 't2' })
+  // Not silent until the old row is three heartbeats old, and `go` reopens what is on screen.
+  expect((saved.get(ROW) as any).status).toBe('working')
+  expect((saved.get(ROW) as any).session).toBe(id)
+})

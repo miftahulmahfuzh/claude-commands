@@ -17,10 +17,28 @@
 // what keeps the guard dormant in ordinary interactive work -- the property test 3 pins.
 let swarm = null
 
-// This session's id, and whether it runs headless (`claude -p`). Both read at session.start,
-// both only ever used to decide who may write the phase's row -- see ownsRow.
+// This session's id, and whether it runs headless (`claude -p`), read at session.start. They
+// decide who may write the phase's row (see ownsRow) and which set a launcher watches.
 let me = null
 let headless = false
+
+// Every id this process has had. /resume and /clear change it with no new session.start
+// (measured on 2.1.358), so whoever needs the id asks again, through ownId.
+const mine = new Set()
+
+/** This session's id as it is now, also kept in `me`; the last known one when none is told. */
+async function ownId($) {
+  try {
+    const id = await $.session.id()
+    if (id) {
+      me = id
+      mine.add(id)
+    }
+  } catch (err) {
+    // The last known id stands.
+  }
+  return me
+}
 
 /**
  * A GATED member: a session of a set that, unlike a phase, is meant to stop and wait for a
@@ -168,7 +186,7 @@ async function ownsRow($) {
   if (headless) return false
   try {
     const row = await $.store.get(rowKey())
-    if (!row || !row.session || !me || row.session === me) return true
+    if (!row || !row.session || !(await ownId($)) || mine.has(row.session)) return true
     if (row.status === 'done' || missing(row.updatedAt)) return true
     return (await $.clock.now()) - row.updatedAt > CLAIM_MS
   } catch (err) {
@@ -1481,7 +1499,7 @@ function launcherKey(session) {
  */
 async function launched($) {
   try {
-    const id = me || await $.session.id()
+    const id = await ownId($)
     if (!id) return null
     const note = await $.store.get(launcherKey(id))
     if (!note || typeof note.slug !== 'string' || !note.slug) return null
@@ -2569,11 +2587,8 @@ export function register(on) {
     let phase = await $.env.get('SWARM_PHASE')
     let kind = await $.env.get('SWARM_KIND')
     headless = e.isInteractive === false
-    try {
-      me = await $.session.id()
-    } catch (err) {
-      // No id: ownership cannot be told apart, so this session writes as it always did.
-    }
+    // No id: ownership cannot be told apart, so this session writes as it always did.
+    await ownId($)
     try {
       const ms = duration(await $.env.get('MAX_SHELL_SCRIPT_DURATION'))
       if (ms !== null) maxShellMs = ms

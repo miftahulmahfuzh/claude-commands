@@ -361,7 +361,7 @@ claude --plugin-dir .      # load it live, hot-reloads on save
 
 ## Status
 
-Slices 1–6 and gated members and workers shipped (see the design doc's checklist); 15 test files, 153 tests.
+Slices 1–6 and gated members and workers shipped (see the design doc's checklist); 15 test files, 155 tests.
 
 Each phase publishes its own row into `$.store`, which is shared by every session on the
 machine, on a 15-second timer that runs *outside any turn* — so a coordinator watching ten
