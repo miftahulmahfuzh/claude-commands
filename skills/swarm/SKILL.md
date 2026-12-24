@@ -444,6 +444,9 @@ The mode is passed twice on purpose: once to launch the session on it, once *ins
 so the orchestrator knows what to hand its own children. A session cannot read its own permission
 mode, so an argument is the only way it travels.
 
+A launch is on no deck unless it says whose it is: `--kind brainstorm|tokenmax --slug <set> --member
+<id>` puts it on `/fleet`, and the session then marks where it stands with `swarm.py gate <state>`.
+
 ### Quota economy: the model
 
 `swarm.py spawn` and `launch` read `~/.claude/swarm-deck/quota.json`, which the swarm-deck mod writes on a

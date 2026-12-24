@@ -275,9 +275,14 @@ this session's own context, keyed by slug — that in-memory map is the entire "
 python3 ~/.claude/skills/swarm/swarm.py launch \
     --name "tokenmax-$SLUG_i" \
     --cwd "$WT_ROOT/$REPO/tokenmax-<DATE>-$SLUG_i" \
+    --kind tokenmax --slug "tokenmax-orch-<DATE>" --member "$SLUG_i" \
     --permission-mode <this session's mode, bypassPermissions by default> \
     --prompt "/token-maxxing --worker --coordinator tokenmax-orch-<DATE> --slug $SLUG_i --idea $(printf '%q' "<idea i, one crisp sentence plus its Why>")"
 ```
+
+`--kind tokenmax` with the same `--slug` for every worker is what puts them on the deck: `/fleet` in
+this session lists each one with its state, and a `go` button that opens its window. Say so to the
+user in one line when the workers are up. It answers no permission dialog for a worker.
 
 `--permission-mode`: pass whatever this session runs under; default `bypassPermissions`
 for the same reason `/analyze` and `/analyze-orchestrator` do — an unattended worker on a
@@ -344,6 +349,9 @@ harmless: it surfaces as an ordinary merge conflict on that one file in step 2 a
 resolved by keeping both new rows.
 
 ### C8. Stragglers
+On `/fleet` a straggler reads `idle`, then `STOPPED` after 30 minutes; a worker that reported reads
+`finished`, and one that gave up reads `FAILED`, whether or not its message arrived.
+
 An idle notification with no report means that worker stopped without finishing. Send it
 one message asking what happened, but never hold the round on the reply — keep collecting
 from the others. If nothing arrives before you'd otherwise move on, decide from git: a
@@ -404,8 +412,14 @@ giving it the assigned idea and its Why in place of Step 4's menu.
 ### W4. Report to the coordinator — never merge, never ask
 This is the one place Worker Mode diverges from Solo Mode's Step 8: **do not merge to
 `main`.** The coordinator owns every merge (C7) so that N workers are never all pulling
-and pushing `main` at once. Instead, commit everything locally, then send one fact-only
-message to `--coordinator`:
+and pushing `main` at once. Instead, commit everything locally, then mark how it ended:
+
+```bash
+python3 ~/.claude/skills/swarm/swarm.py gate reported   # DONE; `gate failed` for STOPPED or FAILED
+```
+
+That puts it on the coordinator's `/fleet`, which works in a session that has no `SendMessage`. Then
+send one fact-only message to `--coordinator`:
 
 - Finished clean → `DONE slug=<slug> branch=token-maxxing-<DATE>-<slug> commit=<sha> summary=<one line> doc=<path>`
 - Genuinely blocked, every option irreversible → `STOPPED slug=<slug> reason=<the fork, and why every branch is irreversible>`

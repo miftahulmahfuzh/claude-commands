@@ -619,17 +619,24 @@ IDENTITY = ("SWARM_SLUG", "SWARM_PHASE", "SWARM_COORDINATOR", "SWARM_KIND")
 
 # A GATED member of a set: a session that stops once, on purpose, for a person -- /brainstorm
 # posts a proposal and implements only on a go-ahead. The swarm-deck mod reads SWARM_KIND and
-# gives such a session the states a phase must never have (see GATE_STATES). One kind exists;
-# the mod treats any other word as a phase, so a typo here cannot make a phase ask.
-GATED_KINDS = ("brainstorm",)
-
-# What a gated member says about itself with `swarm.py gate <state>`. The mod reads the
+# gives such a session the states a phase must never have (see GATE_STATES). A `tokenmax`
+# member is a /token-maxxing worker: on the deck the same way, but it never waits for anyone.
+# The mod treats any other word as a phase, so a typo here cannot make a phase ask.
+#
+# What a member says about itself with `swarm.py gate <state>`, by kind. The mod reads the
 # state off the command line; this is the one place the words are defined.
 GATE_STATES = {
-    "proposal": "the proposal is posted; this session waits for the go-ahead",
-    "implementing": "the go-ahead came; this session is unattended again until it stops",
-    "closed": "landed, or closed as won't-fix; the deck stops asking for anyone",
+    "brainstorm": {
+        "proposal": "the proposal is posted; this session waits for the go-ahead",
+        "implementing": "the go-ahead came; this session is unattended again until it stops",
+        "closed": "landed, or closed as won't-fix; the deck stops asking for anyone",
+    },
+    "tokenmax": {
+        "reported": "the work is committed and reported; the session that launched this lands it",
+        "failed": "this worker could not finish; its report and its window say why",
+    },
 }
+GATED_KINDS = tuple(GATE_STATES)
 
 
 def identity_env(slug, phase, coordinator=None, kind=None):
@@ -2745,9 +2752,12 @@ def cmd_gate(args, environ=None):
     slug, member, kind = env.get("SWARM_SLUG"), env.get("SWARM_PHASE"), env.get("SWARM_KIND")
     if kind not in GATED_KINDS or not slug or not member:
         return soft("this is not a gated session, so there is no gate to mark",
-                    hint="`gate` is for a session started by `launch --kind brainstorm`")
+                    hint="`gate` is for a session started by `launch --kind " + "|".join(GATED_KINDS) + "`")
+    if args.state not in GATE_STATES[kind]:
+        return soft(f"a {kind} session has no gate {args.state!r}",
+                    hint="its gates are: " + ", ".join(GATE_STATES[kind]))
     print(json.dumps({"swarm": True, "gate": args.state, "set": slug, "member": member,
-                      "means": GATE_STATES[args.state]}, indent=2))
+                      "means": GATE_STATES[kind][args.state]}, indent=2))
     return 0
 
 
@@ -3042,6 +3052,11 @@ def selftest():
     eq("a gated member is told its kind",
        [a for a in identity_env("bs", "P1-CC-A001", kind="brainstorm") if a != "-e"],
        ["SWARM_SLUG=bs", "SWARM_PHASE=P1-CC-A001", "SWARM_KIND=brainstorm"])
+    eq("a token-maxxing worker is told its kind",
+       [a for a in identity_env("tm", "db-backup", kind="tokenmax") if a != "-e"],
+       ["SWARM_SLUG=tm", "SWARM_PHASE=db-backup", "SWARM_KIND=tokenmax"])
+    eq("each kind has its own gates, and no word means two things",
+       len({w for g in GATE_STATES.values() for w in g}), sum(len(g) for g in GATE_STATES.values()))
     eq("a phase carries no kind", [a for a in identity_env("s", 1) if "KIND" in a], [])
     eq("an unknown kind is not passed on",
        [a for a in identity_env("s", 1, kind="whatever") if "KIND" in a], [])
@@ -3537,7 +3552,7 @@ def main(argv=None):
     p.add_argument("--coordinator", help="with --kind: the launcher's session name, if known")
 
     p = sub.add_parser("gate", help="in a gated session: say where it stands")
-    p.add_argument("state", choices=sorted(GATE_STATES))
+    p.add_argument("state", choices=sorted({s for states in GATE_STATES.values() for s in states}))
 
     p = sub.add_parser("lease", help="run a command holding a FIFO lease on a shared resource")
     p.add_argument("--status", action="store_true", help="list holders and the queue")

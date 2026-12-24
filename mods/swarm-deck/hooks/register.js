@@ -51,7 +51,39 @@ let headless = false
  *               has to pass it again or the session it reopens stops at its first prompt
  */
 const GATED = 'brainstorm'
-const GATES = ['proposal', 'implementing', 'closed']
+
+/**
+ * A WORKER: one of the sessions `/token-maxxing N` fans out. Like a gated member it belongs to
+ * a set with no ledger, is named by an id and is watched by the session that launched it. Unlike
+ * one it never waits for a person: it does its one idea, reports, and stops.
+ *
+ *   gate   reported  its work is committed and reported; the session that launched it lands it
+ *          failed    it could not finish, and its window says why
+ *
+ * It is TRACED, not trusted further: the no-ask and interactive-shell guards hold, because
+ * /token-maxxing forbids asking anyway, but its permission dialogs are left to the person
+ * (see autoAnswer). Being drawn on a deck must never widen what a session may do.
+ */
+const WORKER = 'tokenmax'
+
+/** The kinds of member that a session launches with no ledger, and what each may say of itself. */
+const GATES = {
+  [GATED]: ['proposal', 'implementing', 'closed'],
+  [WORKER]: ['reported', 'failed'],
+}
+const KINDS = Object.keys(GATES)
+
+/** True for a kind that is a launched member, false for a phase and for any unknown word. */
+function isMember(kind) {
+  return KINDS.includes(kind)
+}
+
+/**
+ * A worker idle for this long without having reported has stopped, not paused. Generous on
+ * purpose: its turn also ends while a test suite runs in the background, and no mods API names
+ * a session's background shells, so a short limit would raise a false alarm on every suite.
+ */
+const IDLE_MS = 30 * 60000
 let gate = null
 let waitingSince = null
 let parent = null
@@ -163,16 +195,18 @@ function whoami() {
   }
 }
 
-/** True in a gated member (see GATED). False in a phase and outside a swarm. */
-function gated() {
-  return swarm !== null && swarm.kind === GATED
+/** True in a launched member (see GATED and WORKER). False in a phase and outside a swarm. */
+function member() {
+  return swarm !== null && isMember(swarm.kind)
 }
 
 /**
- * What a gated member's row says once its main loop has stopped: it is waiting on a person
- * unless it said it was closed. A phase never calls this.
+ * What a member's row says once its main loop has stopped. A gated one is waiting on a person
+ * unless it said it was closed; a worker is idle unless it said how it ended. A phase never
+ * calls this.
  */
-function gatedRest() {
+function memberRest() {
+  if (swarm.kind === WORKER) return gate === 'reported' ? 'finished' : gate === 'failed' ? 'failed' : 'idle'
   if (gate === 'closed') return 'closed'
   return gate === 'proposal' ? 'proposal' : 'waiting'
 }
@@ -182,6 +216,9 @@ function gatedRest() {
  * the rest have ended, so none of those keeps a session busy.
  */
 const LIVE = ['pending', 'running', 'waiting']
+
+/** The states whose row says since when: something may have to look at them. */
+const RESTING = ['proposal', 'waiting', 'idle', 'failed']
 
 /**
  * True when an agent of this session is still in flight -- a backgrounded Agent call above all.
@@ -198,7 +235,7 @@ async function liveAgents($) {
 }
 
 /**
- * Settle a gated member whose main loop is not in a turn. The ONE place its `phaseState` and
+ * Settle a member whose main loop is not in a turn. The ONE place its `phaseState` and
  * `waitingSince` change together, so a `background` row can never carry a wait's start time.
  *
  * A main-loop turn also ends when the model backgrounds an Agent call and stops to wait for
@@ -206,11 +243,11 @@ async function liveAgents($) {
  * needed yet: the row reads `background`, and only once nothing of its own is in flight does
  * it read `proposal` or `waiting`, stamped at THAT moment. `closed` stays sticky whatever runs.
  */
-async function settleGated($) {
-  const rest = gatedRest()
+async function settleMember($) {
+  const rest = memberRest()
   const state = rest !== 'closed' && (await liveAgents($)) ? 'background' : rest
   if (phaseState !== state) {
-    waitingSince = state === 'proposal' || state === 'waiting' ? await $.clock.now() : null
+    waitingSince = RESTING.includes(state) ? await $.clock.now() : null
   }
   phaseState = state
 }
@@ -234,7 +271,7 @@ function sentKey() {
  * is the session's to poll, so it is not tracked.
  */
 /**
- * `swarm.py gate <state>` as a gated member runs it, or null. The command is the session's
+ * `swarm.py gate <state>` as a member of this kind runs it, or null. The command is the session's
  * own word about where it stands, read off the command line the same way a coordinator's
  * `swarm.py verify` is: swarm.py stays the one place the vocabulary is defined, and the mod
  * needs no second channel a model could forget to use differently.
@@ -242,23 +279,28 @@ function sentKey() {
  * Quoted text is blanked first, so a commit message or an echo that merely mentions the
  * command marks nothing.
  */
-function gateMark(command) {
+function gateMark(command, kind) {
   const m = /swarm\.py\S*\s+gate\s+([a-z]+)\b/.exec(bare(command || ''))
-  return m && GATES.includes(m[1]) ? m[1] : null
+  return m && GATES[kind].includes(m[1]) ? m[1] : null
 }
 
-/** True for the Bash call that launches a gated member: this session is about to be a parent. */
-function launchesGated(command) {
+/**
+ * True for the Bash call that launches a member: this session is about to be a parent. The
+ * name is looked for in the text as typed, since it is usually quoted.
+ */
+function launchesMember(command) {
   const text = bare(command || '')
-  return /swarm\.py\S*\s+launch\b/.test(text) && new RegExp('--kind[=\\s]+' + GATED + '\\b').test(text)
+  return /swarm\.py\S*\s+launch\b/.test(text) &&
+    (new RegExp('--kind[=\\s]+(?:' + KINDS.join('|') + ')\\b').test(text) ||
+      new RegExp('--name[=\\s]+["\']?' + WORKER + '-').test(String(command)))
 }
 
 async function watch($, e, next) {
   if (swarm === null) {
-    // This session is launching a gated member. Its deck may never have started (a repo that
+    // This session is launching a member. Its deck may never have started (a repo that
     // has run no orchestrated set starts no timer), and the member's row is seconds away --
     // so start watching now, or the proposal it posts later lights nothing here.
-    if (e.tool === 'Bash' && launchesGated(e.command)) {
+    if (e.tool === 'Bash' && launchesMember(e.command)) {
       try {
         return await next(e)
       } finally {
@@ -281,9 +323,12 @@ async function watch($, e, next) {
     return next(e)
   }
   lastTool = e.tool
+  // A hot reload starts this module over in the middle of a turn, whose turn.start is long
+  // gone. A tool call of the main loop is proof that a turn runs.
+  if (phaseState === 'starting' && e.agentId === undefined) phaseState = 'working'
   if (e.tool !== 'Bash' || e.run_in_background === true) return next(e)
   // Only the main loop speaks for the session: a subagent's shell is not its word.
-  const mark = gated() && e.agentId === undefined ? gateMark(e.command) : null
+  const mark = member() && e.agentId === undefined ? gateMark(e.command, swarm.kind) : null
   if (mark !== null) {
     // Recorded once the command has RUN, so a call a hook refused marks nothing.
     const result = await next(e)
@@ -369,6 +414,20 @@ function denyText(where) {
       LADDER,
     ].join('\n')
   }
+  if (where.kind === WORKER) {
+    return [
+      'AskUserQuestion is refused in this session: it is the /token-maxxing worker ' + where.phase +
+        ' of the set "' + where.slug + '", which runs unattended.',
+      '',
+      'Decide it yourself, highest rung that settles it: the idea\'s own stated Why, then this',
+      'repo\'s CLAUDE.md, then the convention of the surrounding code. Record the decision in',
+      'your report.',
+      '',
+      'The only legitimate stop is a fork where every branch is irreversible: run',
+      '`python3 ~/.claude/skills/swarm/swarm.py gate failed`, report which branches you',
+      'weighed, and end the turn.',
+    ].join('\n')
+  }
   return [
     'AskUserQuestion is refused in this session: it is phase ' + where.phase +
       ' of the swarm set "' + where.slug + '", which runs unattended.',
@@ -397,7 +456,7 @@ async function guard($, e, next) {
   if (swarm === null) return next(e)
   // No name prefix: the engine already renders `● swarm-deck: ` in front of a log line,
   // and repeating it reads as a bug to anyone watching the transcript.
-  await $.ui.log('refused AskUserQuestion in phase ' + swarm.phase +
+  await $.ui.log('refused AskUserQuestion in ' + who(swarm) +
     ' -- deciding on the ladder instead')
   await record($, e)
   // Republish, or the row keeps a stale count and the deck under-reports the one thing
@@ -556,7 +615,7 @@ async function shellGuard($, e, next) {
   const why = swarm === null ? null : interactiveReason(e.command || '')
   if (why === null) return leaseGuard($, e, next)
   return {
-    deny: 'Refused: ' + why + ', and this is phase ' + swarm.phase + ' of an unattended ' +
+    deny: 'Refused: ' + why + ', and this is ' + who(swarm) + ' of an unattended ' +
       'swarm set. It would hold the Bash tool open with nothing on screen, which looks ' +
       'like work rather than like waiting.\n\n' +
       'Use the non-interactive form instead: a flag such as --no-pager, -y, --yes or ' +
@@ -777,6 +836,9 @@ async function shellFailClosed($, e, next) {
  * a safer spelling instead of stopping. A deny is a decision the agent can act on; an ask
  * at 3am is a block. Both are written to the store, so the morning review can see each.
  *
+ * Not in a worker (see WORKER): it is on the deck to be seen, and nobody asked for its
+ * permission dialogs to be answered.
+ *
  * Only asks are touched. A settings deny rule, or an organization's ceiling, still stands,
  * and a session outside a swarm is untouched.
  *
@@ -841,7 +903,7 @@ function approvalKey() {
 async function autoAnswer($, e, next) {
   const verdict = await next(e)
   if (!verdict || verdict.decision !== 'ask' || e.approver !== 'person') return verdict
-  if (swarm === null && !owner) return verdict
+  if (swarm === null ? !owner : swarm.kind === WORKER) return verdict
   const input = e.input || {}
   const command = e.tool === 'Bash' && typeof input.command === 'string' ? input.command : null
   const harm = command === null ? null : catastrophe(command, roots)
@@ -982,12 +1044,14 @@ function shown(row, now) {
   if (row.status === 'finalizing') return { label: 'finalizing', color: 'cyan', alarm: false }
   if (row.status === 'finished') return { label: 'finished', color: 'cyan', alarm: false }
   if (row.status === 'starting') return { label: 'starting', dim: true, alarm: false }
-  // A gated member whose turn ended on work of its own -- a backgrounded agent -- is not
+  // A member whose turn ended on work of its own -- a backgrounded agent -- is not
   // waiting for anyone: Claude Code wakes it when that work ends. Nor is one that still reads
   // `waiting` or `proposal` while a subagent's shell runs, which is how a member still on the
   // mod before `background` existed shows the same thing. No `needs`: no band, no count, no
   // notification.
-  if (row.status === 'background' || ((row.status === 'proposal' || row.status === 'waiting') && agentShell(row))) {
+  const rests = row.status === 'proposal' || row.status === 'waiting' ||
+    (row.kind === WORKER && row.status === 'idle')
+  if (row.status === 'background' || (rests && agentShell(row))) {
     return { label: 'BACKGROUND', color: 'cyan', alarm: false }
   }
   // A gated member that stopped is waiting on a person, by construction. `needs` (not
@@ -995,6 +1059,14 @@ function shown(row, now) {
   // something is READY, and the band words them differently.
   if (row.status === 'proposal') return { label: 'PROPOSAL', color: 'magenta', alarm: false, needs: 'proposal' }
   if (row.status === 'waiting') return { label: 'WAITING', color: 'yellow', alarm: false, needs: 'waiting' }
+  // A worker says when it failed. One that is merely idle may be waiting for a background
+  // shell, so only the clock turns that into something to look at.
+  if (row.status === 'failed') return { label: 'FAILED', color: 'red', alarm: false, needs: 'failed' }
+  if (row.kind === WORKER && !missing(row.waitingSince)) {
+    return now - row.waitingSince > IDLE_MS
+      ? { label: 'STOPPED', color: 'yellow', alarm: false, needs: 'stopped' }
+      : { label: 'idle', dim: true, alarm: false, resting: true }
+  }
   return { label: 'idle', dim: true, alarm: false }
 }
 
@@ -1018,9 +1090,9 @@ function byPhase(a, b) {
   return String(a.phase).localeCompare(String(b.phase))
 }
 
-/** How a row is named in a sentence: `phase 4`, or a gated member's own id. */
+/** How a row is named in a sentence: `phase 4`, or a member's own id. */
 function who(row) {
-  return row.kind === GATED ? String(row.phase) : 'phase ' + row.phase
+  return isMember(row.kind) ? String(row.phase) : 'phase ' + row.phase
 }
 
 /** A tmux pane id as tmux prints it. Nothing else is ever handed to tmux. */
@@ -1071,21 +1143,39 @@ function modeFromArgv(argv) {
 }
 
 /**
- * The mode this session was launched with, from its own command line. No mods API answers
- * the session's permission mode; /proc/<CLAUDE_PID>/cmdline does, on Linux. A mode changed
+ * This session's own command line. No mods API answers the permission mode or the name it was
+ * launched with; /proc/<CLAUDE_PID>/cmdline does, on Linux. A mode changed
  * later with shift+tab is not seen -- what is kept is what `swarm.py launch` chose, which
  * for an unattended session is the one that matters. Null on any failure.
  */
-async function ownMode($) {
+async function ownArgv($) {
   try {
     const env = await $.process.hookEnv()
     const pid = env && env.CLAUDE_PID
     if (typeof pid !== 'string' || !/^\d+$/.test(pid)) return null
     const text = await $.fs.read('/proc/' + pid + '/cmdline')
-    return typeof text === 'string' ? modeFromArgv(text.split('\0')) : null
+    return typeof text === 'string' ? text.split('\0') : null
   } catch (err) {
     return null
   }
+}
+
+/**
+ * The identity of a worker whose launch did not state one, or null: `claude -n tokenmax-<id>`,
+ * started by another session (CC_PARENT_SESSION, which only `swarm.py` sets).
+ *
+ * MEASURED 2026-12-24: a session fanned out five workers with its own briefs instead of
+ * /token-maxxing's Step C5, left out --kind, and none of them was on any deck. Both facts read
+ * here belong to this very process, so a headless child that inherits the environment does not
+ * match, and no session can put another one on a deck. Pure, so it is tested offline.
+ */
+function workerFromArgv(argv, parentId) {
+  if (!Array.isArray(argv) || !isSessionId(parentId)) return null
+  const at = argv.findIndex(a => a === '-n' || a === '--name')
+  const name = at < 0 ? null : argv[at + 1]
+  if (typeof name !== 'string' || !name.startsWith(WORKER + '-')) return null
+  const id = name.slice(WORKER.length + 1)
+  return isWord(id) ? { slug: WORKER + '-' + parentId.slice(0, 8), phase: id } : null
 }
 
 /** Markers a resumed claude must not inherit from the deck's own session. */
@@ -1099,9 +1189,9 @@ const OPENED_MS = 20000
 /** session id -> { at, pane }: windows this deck opened, so a second press never resumes twice. */
 const opened = {}
 
-/** tmux window name for a reopened row: `brainstorm-<id>` for a gated member, `<set>-p<n>` for a phase. */
+/** tmux window name for a reopened row: `<kind>-<id>` for a member, `<set>-p<n>` for a phase. */
 function windowName(row) {
-  const base = row.kind === GATED ? GATED + '-' + row.phase : row.slug + '-p' + row.phase
+  const base = isMember(row.kind) ? row.kind + '-' + row.phase : row.slug + '-p' + row.phase
   return String(base).replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 40)
 }
 
@@ -1115,7 +1205,7 @@ function resumeArgv(row, target, dir) {
   const ident = []
   if (isWord(row.slug) && isWord(String(row.phase))) {
     ident.push('SWARM_SLUG=' + row.slug, 'SWARM_PHASE=' + row.phase)
-    if (row.kind === GATED) ident.push('SWARM_KIND=' + GATED)
+    if (isMember(row.kind)) ident.push('SWARM_KIND=' + row.kind)
     if (isWord(row.coordinator)) ident.push('SWARM_COORDINATOR=' + row.coordinator)
     if (isSessionId(row.parent)) ident.push('CC_PARENT_SESSION=' + row.parent)
   }
@@ -1281,8 +1371,16 @@ async function goTo($, row) {
   return 'Resumed ' + name + ' in a new window' + moved + ', ' + how
 }
 
+/** What a member that needs a look is said to have done, by `needs` (see shown). */
+const SAID = {
+  proposal: ' has a proposal waiting for your go',
+  waiting: ' stopped and is waiting for you',
+  failed: ' failed',
+  stopped: ' stopped without reporting',
+}
+
 /**
- * The gated members waiting on a person that this session should hear about, once each.
+ * The members a person should look at that this session should hear about, once each.
  * Pure, and seeded like `milestones`: whatever already waits when the deck first reads the
  * set is history, so a reload never re-announces it.
  *
@@ -1301,9 +1399,7 @@ function attention(prev, rows, now) {
     if (!prev) { next.told[key] = true; continue }
     if (!(prev.pending && prev.pending[key])) { next.pending[key] = true; continue }
     next.told[key] = true
-    lines.push(view.needs === 'proposal'
-      ? who(row) + ' has a proposal waiting for your go'
-      : who(row) + ' stopped and is waiting for you')
+    lines.push(who(row) + SAID[view.needs])
   }
   return { next: next, lines: lines }
 }
@@ -1340,15 +1436,15 @@ async function discover($) {
   }
 }
 
-/** Where a gated member records the set its launcher should watch. One key per launcher. */
+/** Where a member records the set its launcher should watch. One key per launcher. */
 function launcherKey(session) {
   return 'swarm-launcher/' + session
 }
 
 /**
- * The gated set THIS session launched, or null.
+ * The ledgerless set THIS session launched, or null.
  *
- * A gated set has no ledger and no directory under .workflows/orchestration/, so `discover`
+ * Such a set has no ledger and no directory under .workflows/orchestration/, so `discover`
  * cannot see it. Each member writes its set's name under its launcher's session id instead,
  * and the launcher reads that one key: no scan of the store, and no second place that has
  * to agree about what the set is called.
@@ -1887,6 +1983,7 @@ async function draw($, e) {
   const nameWidth = fleet.reduce((n, row) => Math.max(n, tag(row).length), 4)
   let proposals = 0
   let stopped = 0
+  let looks = 0
   for (const row of fleet) {
     // A row with no timestamp at all is QUIET too. "I cannot tell when this last
     // reported" is not evidence that it is healthy, and on a deck built to spot
@@ -1894,6 +1991,7 @@ async function draw($, e) {
     const view = shown(row, now)
     if (view.needs === 'proposal') proposals += 1
     else if (view.needs === 'waiting') stopped += 1
+    else if (view.needs) looks += 1
     children.push(Box({
       flexDirection: 'row',
       columnGap: 2,
@@ -1903,7 +2001,7 @@ async function draw($, e) {
                children: [view.label.padEnd(10)] }),
         Text({ dimColor: true, children: [bar(row.contextPct)] }),
         Text({ dimColor: true, children: [String(row.lastTool || '--').padEnd(10)] }),
-        Text({ dimColor: true, children: [view.needs ? ago(now, row.waitingSince) : ago(now, row.updatedAt)] }),
+        Text({ dimColor: true, children: [view.needs || view.resting ? ago(now, row.waitingSince) : ago(now, row.updatedAt)] }),
       ].concat(jump($, el, row, view)),
     }))
     // Every running shell, so a long one is visible before it crosses the line, and the
@@ -1935,6 +2033,13 @@ async function draw($, e) {
     }
   }
 
+  if (looks > 0) {
+    children.push(Text({ children: [' '] }))
+    children.push(Text({ color: 'yellow', children: [looks + ' to look at'] }))
+    children.push(Text({ dimColor: true,
+      children: ['FAILED said so itself; STOPPED went idle without reporting. Its own window says why.'] }))
+  }
+
   if (leaseLines.length > 0) {
     children.push(Text({ children: [' '] }))
     children.push(Text({ children: ['Shared resources'] }))
@@ -1958,7 +2063,8 @@ async function draw($, e) {
         flexDirection: 'row',
         columnGap: 1,
         children: [
-          Text({ dimColor: true, children: ['p' + report.phase] }),
+          Text({ dimColor: true, children: [
+            tag(fleet.find(r => String(r.phase) === String(report.phase)) || report)] }),
           Text({ wrap: 'wrap', dimColor: !report.delivered,
                  color: report.delivered ? undefined : 'yellow',
                  children: [String(report.text || '').slice(0, width * 3).replace(/\s+/g, ' ')] }),
@@ -1973,16 +2079,16 @@ async function draw($, e) {
   return Box({ flexDirection: 'column', children: children })
 }
 
-/** `phase 2, 4` for phases, as the band has always said it; a gated member by its id. */
+/** `phase 2, 4` for phases, as the band has always said it; a member by its id. */
 function names(rows) {
-  const phases = rows.filter(r => r.kind !== GATED).map(r => r.phase)
-  const ids = rows.filter(r => r.kind === GATED).map(r => String(r.phase))
+  const phases = rows.filter(r => !isMember(r.kind)).map(r => r.phase)
+  const ids = rows.filter(r => isMember(r.kind)).map(r => String(r.phase))
   return (phases.length > 0 ? ['phase ' + phases.join(', ')] : []).concat(ids).join(', ')
 }
 
-/** A row's name on the deck: `p4` for a phase, a gated member's id as it is written. */
+/** A row's name on the deck: `p4` for a phase, a member's id as it is written. */
 function tag(row) {
-  return row.kind === GATED ? String(row.phase) : 'p' + String(row.phase)
+  return isMember(row.kind) ? String(row.phase) : 'p' + String(row.phase)
 }
 
 /**
@@ -1990,7 +2096,7 @@ function tag(row) {
  *
  * Only where the surface has a Button: the deck must still draw where it does not. A row
  * needs a pane to switch to or a session id to resume (goTo says which happens). A row
- * that is done, stale or QUIET has no button, as before -- except a gated member that can
+ * that is done, stale or QUIET has no button, as before -- except a member that can
  * be resumed: it is a conversation a person comes back to, and a brainstorm whose window
  * was closed is exactly the one `go` has to reopen.
  */
@@ -1998,7 +2104,7 @@ function jump($, el, row, view) {
   if (typeof el.Button !== 'function') return []
   if (!isPaneId(row.pane) && !isSessionId(row.session)) return []
   const ended = view.label === 'done' || view.label === 'stale' || view.label === 'QUIET'
-  if (ended && !(row.kind === GATED && isSessionId(row.session))) return []
+  if (ended && !(isMember(row.kind) && isSessionId(row.session))) return []
   const name = tag(row)
   return [el.Button({
     key: 'go:' + row.phase,
@@ -2057,6 +2163,10 @@ function alarm(now) {
     return stopped.map(r => r.phase).join(', ') + ' stopped without a proposal and ' +
       (stopped.length > 1 ? 'are' : 'is') + ' waiting for you (' +
       stopped.map(r => ago(now, r.waitingSince)).join(', ') + ')'
+  }
+  const looks = fleet.filter(r => r.session !== me && ['failed', 'stopped'].includes(shown(r, now).needs))
+  if (looks.length > 0) {
+    return looks.map(r => who(r) + SAID[shown(r, now).needs] + ' (' + ago(now, r.waitingSince) + ')').join(', ')
   }
   if (shelled.length > 0) {
     const r = shelled[0]
@@ -2428,8 +2538,9 @@ async function verifierGuard($, e, next) {
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
-    const slug = await $.env.get('SWARM_SLUG')
-    const phase = await $.env.get('SWARM_PHASE')
+    let slug = await $.env.get('SWARM_SLUG')
+    let phase = await $.env.get('SWARM_PHASE')
+    let kind = await $.env.get('SWARM_KIND')
     headless = e.isInteractive === false
     try {
       me = await $.session.id()
@@ -2448,6 +2559,19 @@ export function register(on) {
     } catch (err) {
       // No repo: guard 3 still refuses the root, home and parent deletes.
     }
+    const argv = await ownArgv($)
+    if (!slug && !phase && !headless) {
+      try {
+        const found = workerFromArgv(argv, await $.env.get('CC_PARENT_SESSION'))
+        if (found !== null) {
+          slug = found.slug
+          phase = found.phase
+          kind = WORKER
+        }
+      } catch (err) {
+        // Not on a deck, as before.
+      }
+    }
     // Both or neither: a half-set identity means something upstream changed shape, and
     // guessing at it would arm the guard in a session that is not a phase.
     if (slug && phase) {
@@ -2455,9 +2579,9 @@ export function register(on) {
       // heartbeat is started after it. A hook that throws partway is skipped, so if
       // starting the timer fails, this session still cannot ask -- it just goes dark on
       // the deck. The reverse order would trade the invariant for the dashboard.
-      // Anything but the one known kind is a phase: an unknown word must never turn a
+      // Anything but a known kind is a phase: an unknown word must never turn a
       // phase's rows into states that ask for a person.
-      const kind = (await $.env.get('SWARM_KIND')) === GATED ? GATED : 'phase'
+      if (!isMember(kind)) kind = 'phase'
       swarm = { slug: slug, phase: phase, coordinator: await $.env.get('SWARM_COORDINATOR'), kind: kind }
       try {
         parent = (await $.env.get('CC_PARENT_SESSION')) || null
@@ -2476,21 +2600,21 @@ export function register(on) {
       } catch (err) {
         // No repo: a missing cwd falls back to $HOME.
       }
-      mode = await ownMode($)
+      mode = modeFromArgv(argv)
       // A resumed session is the SAME session (same id) with a fresh module: without this
       // a brainstorm closed as won't-fix and reopened from the deck would forget it said so
       // and read `waiting` -- a notification about work that is over.
-      if (kind === GATED) {
+      if (isMember(kind)) {
         try {
           const old = await $.store.get(rowKey())
-          if (old && me && old.session === me && GATES.includes(old.gate)) gate = old.gate
+          if (old && me && old.session === me && GATES[kind].includes(old.gate)) gate = old.gate
         } catch (err) {
           // It starts over, as a new one would.
         }
       }
       // Tell the launcher which set to watch (see launched). Not from a headless child that
       // merely inherited this identity, for the reason ownsRow gives.
-      if (kind === GATED && parent && !headless) {
+      if (isMember(kind) && parent && !headless) {
         try {
           await $.store.set(launcherKey(parent), { slug: slug, at: await $.clock.now() })
         } catch (err) {
@@ -2504,7 +2628,7 @@ export function register(on) {
         // A backgrounded agent that ends while nothing re-invokes the session fires no hook
         // here, so the heartbeat is what notices it. Only from `background`: a turn.start
         // moves the row to `working`, so this never overrides a turn that has begun.
-        if (gated() && phaseState === 'background') await settleGated($)
+        if (member() && phaseState === 'background') await settleMember($)
         await publish($)
       })
       await publish($)
@@ -2548,7 +2672,7 @@ export function register(on) {
     try {
       await $.command.register({
         name: 'fleet',
-        description: 'Show every phase of the running set',
+        description: 'Show every session of the running set: phases, brainstorms, token-maxxing workers',
         argumentHint: '[slug]',
         // Runs WHILE Claude is working. A deck you can only open between turns is a deck
         // you cannot open at the moment you need it.
@@ -2658,9 +2782,9 @@ export function register(on) {
       turns += 1
       // `finalizing` is sticky: completion-handler's own turns must not drag the phase
       // back to `working`, or the endgame flickers and the deck stops meaning anything.
-      // A gated member has no sticky endgame: whatever it was waiting for, a turn means it
+      // A member has no sticky endgame: whatever it was waiting for, a turn means it
       // is working again. Its `gate` is what remembers where it stands.
-      if (gated() || (phaseState !== 'finalizing' && phaseState !== 'finished')) phaseState = 'working'
+      if (member() || (phaseState !== 'finalizing' && phaseState !== 'finished')) phaseState = 'working'
       await publish($)
     }
     return next(e)
@@ -2675,11 +2799,11 @@ export function register(on) {
       // The main loop's turn that ran completion-handler is over: the phase has handed
       // off and is only idling now. `finished`, not `idle`, is what lets a coordinator's
       // deck tell "done, act on me" from "between turns".
-      if (gated()) {
-        // Its main loop stopped, so it is waiting on a person -- that is the whole meaning
-        // of a gated member, and the reason no model has to remember to say so -- unless an
-        // agent of its own is still running, which settleGated reads as `background`.
-        await settleGated($)
+      if (member()) {
+        // Its main loop stopped. A gated member is then waiting on a person -- that is its
+        // whole meaning, and the reason no model has to remember to say so -- and a worker is
+        // idle, unless an agent of its own still runs, which settleMember reads as `background`.
+        await settleMember($)
       } else if (phaseState === 'finalizing') phaseState = 'finished'
       else if (phaseState !== 'finished') phaseState = 'idle'
       await publish($)
@@ -2692,9 +2816,9 @@ export function register(on) {
   // going to start anything new, which is exactly what you want to know when deciding
   // whether a wave is nearly through.
   on('agent.spawn', { subagentType: 'completion-handler' }, async ($, e, next) => {
-    // Not a gated member: its endgame is its own `gate closed`, and `finalizing` is sticky
+    // Not a member: its endgame is its own `gate` word, and `finalizing` is sticky
     // in a way that would hide every wait that follows.
-    if (swarm !== null && !gated()) {
+    if (swarm !== null && !member()) {
       phaseState = 'finalizing'
       await publish($)
     }

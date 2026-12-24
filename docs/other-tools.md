@@ -93,7 +93,7 @@ newest-first index.
 `/analyze-orchestrator` without its machinery: it recalls and surveys once, generates a menu of
 N ideas with disjoint scope so the workers can never collide, cuts one worktree and branch per
 idea, and launches N sessions via `swarm.py launch` — one tmux window each, running this same
-command in `--worker` mode. Each worker rolls its assigned idea, writes its own session doc, and
+command in `--worker` mode. `/fleet` in the coordinator lists the workers with their state. Each worker rolls its assigned idea, writes its own session doc, and
 reports back instead of merging; the coordinator verifies and lands each one to `main` the moment
 it finishes, rather than waiting for the slowest. There is deliberately no ledger and no
 `--resume` — the N ideas don't depend on each other, so recovering from a dead coordinator is

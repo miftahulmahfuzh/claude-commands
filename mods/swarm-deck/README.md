@@ -72,6 +72,18 @@ meant to stop once for a person:
 | `BACKGROUND` | its turn ended while an agent of its own is still running (a backgrounded Agent call), or a subagent's shell is still running: nobody is needed, Claude Code wakes it when that work ends. No band, no count, no notification. It turns `PROPOSAL` or `WAITING` once nothing of its own is in flight | cyan |
 | `closed` | landed, or closed as won't-fix. Sticky, like `done` | dim |
 
+A **worker** (one of the sessions `/token-maxxing N` fans out) never waits for a person. It has
+`working` and `BACKGROUND` like the others, and:
+
+| Status | What it means | Colour |
+| :- | :- | :- |
+| `idle` | its turn ended and it has not reported. Usually a test suite in the background: no API names a session's background shells, so it is not called stopped yet. The time beside it is how long | dim |
+| `finished` | it ran `swarm.py gate reported`: its work is committed, and the session that launched it lands it | cyan |
+| `FAILED` | it ran `swarm.py gate failed` | **red** |
+| `STOPPED` | idle for 30 minutes without having reported | **yellow** |
+
+`FAILED` and `STOPPED` light the launcher's band and raise one notification each.
+
 Among a phase's states, `QUIET` is the only one that lights the band, and it is deliberately narrow. It used to
 mean nothing more than "no heartbeat for 60 seconds", which lumped together three
 unrelated things: a phase wedged mid-run, a phase that finished cleanly, and a row left
@@ -159,6 +171,23 @@ it as a gated member, and the mod then:
 A phase never gains these states, whatever it runs, and an unknown `SWARM_KIND` is a phase.
 Both are pinned by tests, because a phase row that says "waiting for a person" would be the
 stall this mod exists to remove, drawn as a feature.
+
+**Token-maxxing workers.** *Five workers in five windows, and `/fleet` said there was no set.*
+`/token-maxxing N` has no ledger, so its workers were on no deck. `swarm.py launch --kind tokenmax
+--slug <set> --member <idea>` makes each one a member the way a brainstorm is: its own row, found
+by its launcher with no directory to read, with a `go` button that switches to its window or
+resumes it. What differs:
+
+- it says `swarm.py gate reported | failed` about itself, once, at the end.
+- a worker launched without those flags is on the deck too. The mod recognises `claude -n
+  tokenmax-<idea>` started by another session (`CC_PARENT_SESSION`) from the process's own command
+  line, and its set is `tokenmax-<first 8 characters of the launcher's session id>`.
+- it is traced, not trusted further. The question and interactive-shell guards hold, since
+  `/token-maxxing` forbids asking anyway, but its permission dialogs are **not** answered for it, as
+  a phase's are.
+
+A launcher's deck follows one such set at a time, the one whose member started last. A session with
+both brainstorms and workers reaches the other with `/fleet <set>`.
 
 **Go to its window.** *The deck says which session needs you; getting there was still a hunt
 through the tab bar.* Every row whose session is still alive and reported a tmux pane has a
@@ -332,7 +361,7 @@ claude --plugin-dir .      # load it live, hot-reloads on save
 
 ## Status
 
-Slices 1–6 and gated members shipped (see the design doc's checklist); 13 test files, 121 tests.
+Slices 1–6 and gated members and workers shipped (see the design doc's checklist); 15 test files, 152 tests.
 
 Each phase publishes its own row into `$.store`, which is shared by every session on the
 machine, on a 15-second timer that runs *outside any turn* — so a coordinator watching ten
