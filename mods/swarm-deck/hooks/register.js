@@ -252,6 +252,16 @@ async function settleMember($) {
   phaseState = state
 }
 
+/** True when this session's conversation has begun: its context is not empty. */
+async function hasTalked($) {
+  try {
+    const usage = await $.session.usage()
+    return Boolean(usage && usage.context && usage.context.percent > 0)
+  } catch (err) {
+    return false
+  }
+}
+
 /** The forks this phase settled alone -- same one-writer rule as the row. */
 function decisionKey() {
   return 'swarm/' + swarm.slug + '/decided/' + swarm.phase
@@ -325,7 +335,8 @@ async function watch($, e, next) {
   lastTool = e.tool
   // A hot reload starts this module over in the middle of a turn, whose turn.start is long
   // gone. A tool call of the main loop is proof that a turn runs.
-  if (phaseState === 'starting' && e.agentId === undefined) phaseState = 'working'
+  const between = phaseState === 'starting' || (swarm.kind === WORKER && phaseState !== 'working')
+  if (between && e.agentId === undefined) phaseState = 'working'
   if (e.tool !== 'Bash' || e.run_in_background === true) return next(e)
   // Only the main loop speaks for the session: a subagent's shell is not its word.
   const mark = member() && e.agentId === undefined ? gateMark(e.command, swarm.kind) : null
@@ -2627,6 +2638,9 @@ export function register(on) {
           // It starts over, as a new one would.
         }
       }
+      // Reloaded or resumed between turns: a worker that has already talked is at rest, and
+      // `starting` would hide that it is finished, or that it stopped.
+      if (kind === WORKER && !headless && (await hasTalked($))) await settleMember($)
       // Tell the launcher which set to watch (see launched). Not from a headless child that
       // merely inherited this identity, for the reason ownsRow gives.
       if (isMember(kind) && parent && !headless) {

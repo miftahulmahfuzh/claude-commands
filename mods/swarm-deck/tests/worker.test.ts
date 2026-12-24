@@ -33,8 +33,8 @@ function storeSpy(on: any, seed: Record<string, unknown> = {}) {
   return saved
 }
 
-function world(on: any, name = 'mcp-notes-1f') {
-  on('session.usage', () => USAGE)
+function world(on: any, name = 'mcp-notes-1f', percent = 0) {
+  on('session.usage', () => ({ value: { ...USAGE.value, context: { ...USAGE.value.context, percent } } }))
   on('session.start', () => ({ cwd: '/work' }))
   on('session.repo', () => ({ value: { root: '/work', remote: null } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
@@ -136,8 +136,22 @@ test('a worker launched without the flags is recognised by its name and its pare
   expect(row.mode).toBe(null)
   expect((saved.get('swarm-launcher/' + LAUNCHER) as any).slug).toBe('tokenmax-2d05c4ed')
 
-  // The module reloaded in the middle of a turn: its first tool call proves the turn.
   expect(row.status).toBe('starting')
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  expect((saved.get(DERIVED) as any).status).toBe('working')
+})
+
+test('a worker reloaded between turns is at rest, and one reloaded mid-turn shows it', async ($, on) => {
+  mock.env(on, { HOME: '/home/me', CC_PARENT_SESSION: LAUNCHER })
+  on('session.id', () => ({ value: SID }))
+  world(on, BARE, 16)
+  mock.clock(on)
+  const saved = storeSpy(on)
+
+  // Its last turn ended before this module loaded, so no turn.complete will ever say so.
+  await $.session.start(START)
+  expect((saved.get(DERIVED) as any).status).toBe('idle')
+  // A tool call of its main loop is proof of a turn whose start this module never heard.
   await $.tool.call({ tool: 'Bash', command: 'npm test' })
   expect((saved.get(DERIVED) as any).status).toBe('working')
 })
