@@ -615,7 +615,7 @@ def thread_cap_env(environ=None):
     return out
 
 
-IDENTITY = ("SWARM_SLUG", "SWARM_PHASE", "SWARM_COORDINATOR", "SWARM_KIND")
+IDENTITY = ("SWARM_SLUG", "SWARM_PHASE", "SWARM_COORDINATOR", "SWARM_KIND", "SWARM_MODE")
 
 # A GATED member of a set: a session that stops once, on purpose, for a person -- /brainstorm
 # posts a proposal and implements only on a go-ahead. The swarm-deck mod reads SWARM_KIND and
@@ -639,7 +639,7 @@ GATE_STATES = {
 GATED_KINDS = tuple(GATE_STATES)
 
 
-def identity_env(slug, phase, coordinator=None, kind=None):
+def identity_env(slug, phase, coordinator=None, kind=None, mode=None):
     """`-e VAR=value` pairs telling a child which phase of which set it is.
 
     The swarm-deck mod reads these to arm its no-ask guard. It needs an answer BEFORE
@@ -661,6 +661,10 @@ def identity_env(slug, phase, coordinator=None, kind=None):
     # an env var that means nothing is one more thing to wonder about in a failing session.
     if kind in GATED_KINDS:
         out += ["-e", f"SWARM_KIND={kind}"]
+    # The deck reopens a closed session with `claude --resume`, which does not restore the
+    # permission mode, and no mods API names it: said here, or the reopened session has another.
+    if mode:
+        out += ["-e", f"SWARM_MODE={mode}"]
     return out
 
 
@@ -749,7 +753,7 @@ def spawn_argv(name, cwd, prompt, permission_mode=None, model=None, keep_open=Tr
         command += "; exec ${SHELL:-/bin/sh}"
     return (["tmux", "new-window", "-d", "-n", name, "-c", cwd]
             + thread_cap_env(environ)
-            + identity_env(slug, phase, coordinator, kind)
+            + identity_env(slug, phase, coordinator, kind, permission_mode)
             + parent_env(environ)
             + ["-P", "-F", "#{window_id} #{pane_id}", command])
 
@@ -3055,6 +3059,10 @@ def selftest():
     eq("a token-maxxing worker is told its kind",
        [a for a in identity_env("tm", "db-backup", kind="tokenmax") if a != "-e"],
        ["SWARM_SLUG=tm", "SWARM_PHASE=db-backup", "SWARM_KIND=tokenmax"])
+    eq("a member is told its permission mode, for the deck to reopen it in",
+       [a for a in spawn_argv("n", "/tmp", "p", "bypassPermissions", environ={}, slug="tm", phase="x",
+                              kind="tokenmax") if a.startswith("SWARM_MODE")],
+       ["SWARM_MODE=bypassPermissions"])
     eq("each kind has its own gates, and no word means two things",
        len({w for g in GATE_STATES.values() for w in g}), sum(len(g) for g in GATE_STATES.values()))
     eq("a phase carries no kind", [a for a in identity_env("s", 1) if "KIND" in a], [])

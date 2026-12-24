@@ -1143,37 +1143,52 @@ function modeFromArgv(argv) {
 }
 
 /**
- * This session's own command line. No mods API answers the permission mode or the name it was
- * launched with; /proc/<CLAUDE_PID>/cmdline does, on Linux. A mode changed
- * later with shift+tab is not seen -- what is kept is what `swarm.py launch` chose, which
- * for an unattended session is the one that matters. Null on any failure.
+ * The mode this session was launched with. `swarm.py` says it in SWARM_MODE. Before it did,
+ * /proc/<CLAUDE_PID>/cmdline was the only source, and it still is for a session started by
+ * anything else on an older Claude Code; MEASURED 2026-12-24, 2.1.357 refuses a mod that read
+ * ("it names this process"). A mode changed later with shift+tab is not seen -- what is kept
+ * is what the launch chose, which for an unattended session is the one that matters. Null on
+ * any failure.
  */
-async function ownArgv($) {
+async function ownMode($) {
   try {
+    const said = await $.env.get('SWARM_MODE')
+    if (MODES.includes(said)) return said
     const env = await $.process.hookEnv()
     const pid = env && env.CLAUDE_PID
     if (typeof pid !== 'string' || !/^\d+$/.test(pid)) return null
     const text = await $.fs.read('/proc/' + pid + '/cmdline')
-    return typeof text === 'string' ? text.split('\0') : null
+    return typeof text === 'string' ? modeFromArgv(text.split('\0')) : null
+  } catch (err) {
+    return null
+  }
+}
+
+/** This session's name in Claude Code's registry (see liveSession), or null. */
+async function ownName($) {
+  try {
+    const env = await $.process.hookEnv()
+    const pid = env && env.CLAUDE_PID
+    const home = await $.env.get('HOME')
+    if (typeof pid !== 'string' || !/^\d+$/.test(pid) || !isPath(home)) return null
+    const data = JSON.parse(await $.fs.read(home + '/.claude/sessions/' + pid + '.json'))
+    return data && data.sessionId === me && typeof data.name === 'string' ? data.name : null
   } catch (err) {
     return null
   }
 }
 
 /**
- * The identity of a worker whose launch did not state one, or null: `claude -n tokenmax-<id>`,
- * started by another session (CC_PARENT_SESSION, which only `swarm.py` sets).
+ * The identity of a worker whose launch did not state one, or null: a session named
+ * `tokenmax-<id>`, started by another one (CC_PARENT_SESSION, which only `swarm.py` sets).
  *
  * MEASURED 2026-12-24: a session fanned out five workers with its own briefs instead of
- * /token-maxxing's Step C5, left out --kind, and none of them was on any deck. Both facts read
- * here belong to this very process, so a headless child that inherits the environment does not
- * match, and no session can put another one on a deck. Pure, so it is tested offline.
+ * /token-maxxing's Step C5, left out --kind, and none of them was on any deck. The caller
+ * leaves a headless child out, which inherits the environment, and no session can put another
+ * one on a deck. Pure, so it is tested offline.
  */
-function workerFromArgv(argv, parentId) {
-  if (!Array.isArray(argv) || !isSessionId(parentId)) return null
-  const at = argv.findIndex(a => a === '-n' || a === '--name')
-  const name = at < 0 ? null : argv[at + 1]
-  if (typeof name !== 'string' || !name.startsWith(WORKER + '-')) return null
+function workerNamed(name, parentId) {
+  if (typeof name !== 'string' || !name.startsWith(WORKER + '-') || !isSessionId(parentId)) return null
   const id = name.slice(WORKER.length + 1)
   return isWord(id) ? { slug: WORKER + '-' + parentId.slice(0, 8), phase: id } : null
 }
@@ -1181,7 +1196,7 @@ function workerFromArgv(argv, parentId) {
 /** Markers a resumed claude must not inherit from the deck's own session. */
 const SCRUBBED = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_CODE_ENTRYPOINT', 'CC_PARENT_SESSION',
-  'SWARM_SLUG', 'SWARM_PHASE', 'SWARM_COORDINATOR', 'SWARM_KIND']
+  'SWARM_SLUG', 'SWARM_PHASE', 'SWARM_COORDINATOR', 'SWARM_KIND', 'SWARM_MODE']
 
 /** How long a window the deck just opened counts as the session's, before its row says so. */
 const OPENED_MS = 20000
@@ -1206,6 +1221,7 @@ function resumeArgv(row, target, dir) {
   if (isWord(row.slug) && isWord(String(row.phase))) {
     ident.push('SWARM_SLUG=' + row.slug, 'SWARM_PHASE=' + row.phase)
     if (isMember(row.kind)) ident.push('SWARM_KIND=' + row.kind)
+    if (MODES.includes(row.mode)) ident.push('SWARM_MODE=' + row.mode)
     if (isWord(row.coordinator)) ident.push('SWARM_COORDINATOR=' + row.coordinator)
     if (isSessionId(row.parent)) ident.push('CC_PARENT_SESSION=' + row.parent)
   }
@@ -2559,10 +2575,9 @@ export function register(on) {
     } catch (err) {
       // No repo: guard 3 still refuses the root, home and parent deletes.
     }
-    const argv = await ownArgv($)
     if (!slug && !phase && !headless) {
       try {
-        const found = workerFromArgv(argv, await $.env.get('CC_PARENT_SESSION'))
+        const found = workerNamed(await ownName($), await $.env.get('CC_PARENT_SESSION'))
         if (found !== null) {
           slug = found.slug
           phase = found.phase
@@ -2600,7 +2615,7 @@ export function register(on) {
       } catch (err) {
         // No repo: a missing cwd falls back to $HOME.
       }
-      mode = modeFromArgv(argv)
+      mode = await ownMode($)
       // A resumed session is the SAME session (same id) with a fresh module: without this
       // a brainstorm closed as won't-fix and reopened from the deck would forget it said so
       // and read `waiting` -- a notification about work that is over.

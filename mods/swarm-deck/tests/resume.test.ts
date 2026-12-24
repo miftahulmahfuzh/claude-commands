@@ -111,7 +111,7 @@ async function press($: any, seed: Record<string, unknown>, key = 'go:' + ID, ti
 
 const SCRUB = ['-u', 'CLAUDECODE', '-u', 'CLAUDE_CODE_CHILD_SESSION', '-u', 'CLAUDE_CODE_SESSION_ID',
   '-u', 'CLAUDE_CODE_ENTRYPOINT', '-u', 'CC_PARENT_SESSION', '-u', 'SWARM_SLUG', '-u', 'SWARM_PHASE',
-  '-u', 'SWARM_COORDINATOR', '-u', 'SWARM_KIND']
+  '-u', 'SWARM_COORDINATOR', '-u', 'SWARM_KIND', '-u', 'SWARM_MODE']
 
 test('a pane that is still there is switched to, exactly as before: one tmux call', async ($, on) => {
   const { runs, toasts } = machine(on, { panes: ['%1', '%9'] })
@@ -137,7 +137,7 @@ test('a closed window is reopened: claude --resume, its identity, its mode, the 
   const made = runs.find(a => a[1] === 'new-window')
   expect(made).toEqual(['tmux', 'new-window', '-t', '$4:', '-c', CHECKOUT, '-n', 'brainstorm-' + ID,
     '-P', '-F', '#{pane_id}', 'env', ...SCRUB,
-    'SWARM_SLUG=' + SET, 'SWARM_PHASE=' + ID, 'SWARM_KIND=brainstorm', 'CC_PARENT_SESSION=' + LAUNCHER,
+    'SWARM_SLUG=' + SET, 'SWARM_PHASE=' + ID, 'SWARM_KIND=brainstorm', 'SWARM_MODE=bypassPermissions', 'CC_PARENT_SESSION=' + LAUNCHER,
     'claude', '--resume', SID, '--permission-mode', 'bypassPermissions'])
   // The window opens in the session the deck runs in, and the person is taken to it.
   expect(runs).toContainEqual(['tmux', 'display-message', '-p', '-t', '%9', '#{session_id}'])

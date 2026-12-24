@@ -179,9 +179,9 @@ by its launcher with no directory to read, with a `go` button that switches to i
 resumes it. What differs:
 
 - it says `swarm.py gate reported | failed` about itself, once, at the end.
-- a worker launched without those flags is on the deck too. The mod recognises `claude -n
-  tokenmax-<idea>` started by another session (`CC_PARENT_SESSION`) from the process's own command
-  line, and its set is `tokenmax-<first 8 characters of the launcher's session id>`.
+- a worker launched without those flags is on the deck too. The mod recognises a session
+  that Claude Code's registry names `tokenmax-<idea>` and that another session started
+  (`CC_PARENT_SESSION`), and its set is `tokenmax-<first 8 characters of the launcher's session id>`.
 - it is traced, not trusted further. The question and interactive-shell guards hold, since
   `/token-maxxing` forbids asking anyway, but its permission dialogs are **not** answered for it, as
   a phase's are.
@@ -204,7 +204,7 @@ it writes the same row. It never resumes twice: if Claude Code's registry
 refuses when it runs outside tmux; a registry it cannot read also refuses. The window opens
 in the directory the session started in, else the repository's main checkout (a closed card
 deletes its worktree), else `$HOME`. `--resume` does not restore the permission mode, so each
-row publishes the mode it was launched with (read from its own command line) and `go` passes
+row publishes the mode it was launched with (`SWARM_MODE`, which `swarm.py` sets) and `go` passes
 it back. A closed or finished gated member keeps its button; a finished phase does not. Only
 a session uuid, a pane id, a tmux session id and pattern-checked words and paths are ever
 handed to tmux or claude, never a shell.

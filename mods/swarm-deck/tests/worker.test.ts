@@ -33,13 +33,15 @@ function storeSpy(on: any, seed: Record<string, unknown> = {}) {
   return saved
 }
 
-function world(on: any, argv: string[] = ['claude']) {
+function world(on: any, name = 'mcp-notes-1f') {
   on('session.usage', () => USAGE)
   on('session.start', () => ({ cwd: '/work' }))
   on('session.repo', () => ({ value: { root: '/work', remote: null } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
   on('fs.read', ($: any, e: any) => {
-    if (e.path === '/proc/4242/cmdline') return { value: argv.concat(['']).join('\0') }
+    if (e.path === '/home/me/.claude/sessions/4242.json') return { value: JSON.stringify({ pid: 4242, sessionId: SID, name }) }
+    // What 2.1.357 answers. A test that faked this read passed while no real worker was seen.
+    if (e.path.startsWith('/proc/4242/')) throw new Error('it names this process')
     throw new Error('ENOENT')
   })
   on('fs.list', () => { throw new Error('ENOENT: this repo has never run an orchestrated set') })
@@ -54,18 +56,18 @@ function world(on: any, argv: string[] = ['claude']) {
 
 /** A worker launched the way Step C5 says. */
 function asWorker(on: any) {
-  mock.env(on, { SWARM_SLUG: SET, SWARM_PHASE: ID, SWARM_KIND: 'tokenmax',
+  mock.env(on, { SWARM_SLUG: SET, SWARM_PHASE: ID, SWARM_KIND: 'tokenmax', SWARM_MODE: 'bypassPermissions',
                  CC_PARENT_SESSION: LAUNCHER, TMUX_PANE: '%1' })
   on('session.id', () => ({ value: SID }))
   world(on)
 }
 
 /** A worker launched with no flags: only its name and its parent say what it is. */
-const BARE = ['claude', '-n', 'tokenmax-' + ID, '--permission-mode', 'bypassPermissions', '--model', 'opus', 'Read the brief']
-function asBare(on: any, argv = BARE, env: Record<string, string> = { CC_PARENT_SESSION: LAUNCHER, TMUX_PANE: '%1' }) {
-  mock.env(on, env)
+const BARE = 'tokenmax-' + ID
+function asBare(on: any, name = BARE, env: Record<string, string> = { CC_PARENT_SESSION: LAUNCHER, TMUX_PANE: '%1' }) {
+  mock.env(on, { HOME: '/home/me', ...env })
   on('session.id', () => ({ value: SID }))
-  world(on, argv)
+  world(on, name)
 }
 
 function asLauncher(on: any) {
@@ -100,6 +102,7 @@ test('a worker reports its row, and its launcher learns which set to watch', asy
   await $.turn.start({ turnId: 't' })
   expect((saved.get(ROW) as any).status).toBe('working')
   expect((saved.get(ROW) as any).kind).toBe('tokenmax')
+  expect((saved.get(ROW) as any).mode).toBe('bypassPermissions')
   expect((saved.get('swarm-launcher/' + LAUNCHER) as any).slug).toBe(SET)
   await $.turn.complete({ turnId: 't' })
   // Never `waiting`: a worker's turn also ends on a test suite in the background.
@@ -129,7 +132,8 @@ test('a worker launched without the flags is recognised by its name and its pare
   await $.session.start(START)
   const row: any = saved.get(DERIVED)
   expect(row.kind).toBe('tokenmax')
-  expect(row.mode).toBe('bypassPermissions')
+  // Nothing says its mode: null, so `go` never claims one it does not know.
+  expect(row.mode).toBe(null)
   expect((saved.get('swarm-launcher/' + LAUNCHER) as any).slug).toBe('tokenmax-2d05c4ed')
 
   // The module reloaded in the middle of a turn: its first tool call proves the turn.
@@ -138,13 +142,13 @@ test('a worker launched without the flags is recognised by its name and its pare
   expect((saved.get(DERIVED) as any).status).toBe('working')
 })
 
-for (const [what, argv, env, start] of [
+for (const [what, name, env, start] of [
   ['a person\'s own session of that name', BARE, {}, START],
-  ['another name', ['claude', '-n', 'orch-x', 'tokenmax-db-backup'], { CC_PARENT_SESSION: LAUNCHER }, START],
+  ['another name', 'orch-tokenmax-x', { CC_PARENT_SESSION: LAUNCHER }, START],
   ['a headless child', BARE, { CC_PARENT_SESSION: LAUNCHER }, { ...START, isInteractive: false }],
 ] as const) {
   test('not a worker: ' + what, async ($, on) => {
-    asBare(on, argv as any, env as any)
+    asBare(on, name, env as any)
     mock.clock(on)
     const saved = storeSpy(on)
     await $.session.start(start as any)

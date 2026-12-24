@@ -435,7 +435,8 @@ solved the same problem for its Projects page.
   is a refusal, the safe direction.)
 - **What the row publishes** (`whoami`): `cwd` (where it started), `root`
   (`$.session.repo().root`, the main checkout even from a worktree) and `mode`. No mods API
-  answers the session's permission mode, so `ownMode` reads `/proc/<CLAUDE_PID>/cmdline`
+  answers the session's permission mode, so `swarm.py` passes it in `SWARM_MODE` (2.1.357 refuses a mod its own
+  `/proc` entry); for a session launched before that, `ownMode` reads `/proc/<CLAUDE_PID>/cmdline`
   (`$.process.hookEnv()` gives the pid) -- Linux only, and a shift+tab change is not seen.
   MEASURED on 2.1.332: `claude --resume` without `--permission-mode` came back in the settings
   default (auto), not the bypassPermissions it was launched in; with the flag it is restored.
